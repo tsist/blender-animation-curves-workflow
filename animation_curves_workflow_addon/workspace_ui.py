@@ -6,10 +6,11 @@ from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty,
                        PointerProperty, StringProperty)
 
 from . import (
-    clip_asset_ui, clip_event_ui, clip_project_ui, cross_event_ui, cue_ui, pose_event_store_ui,
+    clip_asset_ui, clip_event_ui, clip_project_ui, cross_event_ui, cue_ui, fullbody_pose, pose_event_store_ui,
     pose_event_ui, pose_ui, practice_ui, read_job, recording_ui, support_diagnostic_ui, support_job,
     support_public_ui, support_solver_ui, support_ui, templates_ui, ui, workbench_tools,
 )
+from .fullbody_pose import daily_pose_ui as fbp_ui
 from ._ui_kit import (
     HUDManager, IconPack, SidebarDock, draw_heavy_workspace_header, get_theme,
     primary_button, progress_card, prop_column, section_panel, status_banner,
@@ -58,6 +59,35 @@ class ACWWorkspaceSettings(bpy.types.PropertyGroup):
     bridge_candidate: StringProperty(name="候选工程", subtype="FILE_PATH", options={"SKIP_SAVE"})
     last_report: StringProperty(options={"SKIP_SAVE"})
     last_report_kind: StringProperty(default="INFO", options={"SKIP_SAVE"})
+    # Whole-body QP-IK posing, daily pose tools & universal foot planting (v0.6.0)
+    fbp_interaction_mode: EnumProperty(name="交互模式", items=fbp_ui.INTERACTION_MODE_ITEMS, default="PUPPET")
+    fbp_link_scope: EnumProperty(name="联动范围", items=fbp_ui.LINK_SCOPE_ITEMS, default="SMART")
+    fbp_write_mode: EnumProperty(name="写回方式", items=fbp_ui.WRITE_MODE_ITEMS, default="AUTO_FK_IK")
+    fbp_foot_mode_l: EnumProperty(name="左脚接地", items=fbp_ui.FOOT_MODE_ITEMS, default="FLAT")
+    fbp_foot_mode_r: EnumProperty(name="右脚接地", items=fbp_ui.FOOT_MODE_ITEMS, default="FLAT")
+    fbp_com_balance: BoolProperty(name="质心平衡", default=True)
+    fbp_floor_collision: BoolProperty(name="地面碰撞", default=True)
+    fbp_self_collision: BoolProperty(name="身体胶囊自碰撞", default=True)
+    fbp_surface_snap: BoolProperty(name="表面吸附触碰（按住Ctrl临时启用）", default=False)
+    fbp_show_capsules: BoolProperty(name="显示自碰撞胶囊", default=False)
+    fbp_capsule_scale: FloatProperty(name="胶囊缩放", default=1.0, min=0.4, max=2.0)
+    fbp_auto_floor_z: BoolProperty(name="自动探测地面高度", default=True)
+    fbp_floor_z: FloatProperty(name="地面高度", default=0.0, subtype="DISTANCE")
+    fbp_drag_sensitivity: FloatProperty(name="拖动灵敏度", default=1.0, min=0.1, max=3.0)
+    fbp_auto_key: BoolProperty(name="松手自动插键", default=False)
+    fbp_prior_strength: FloatProperty(name="神经姿态先验", default=0.45, min=0.0, max=1.0, subtype="FACTOR")
+    fbp_nla_layer: StringProperty(name="修正层名", default="FullBodyPose_Layer")
+    fbp_inbetween_factor: FloatProperty(name="补间比例", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
+    fbp_inbetween_hip_follow: BoolProperty(name="骨盆跟随", default=True)
+    fbp_pose_asset_name: StringProperty(name="姿态名称", default="Pose_01")
+    fbp_custom_role: EnumProperty(name="身体部位", items=fbp_ui.ROLE_ITEMS, default="hand.R")
+    fbp_plant_mode: EnumProperty(name="接地模式", items=fbp_ui.PLANT_MODE_ITEMS, default="FLAT")
+    fbp_plant_left: BoolProperty(name="左脚", default=True)
+    fbp_plant_right: BoolProperty(name="右脚", default=True)
+    fbp_plant_start: IntProperty(name="起帧", default=1, min=-100000, max=100000)
+    fbp_plant_end: IntProperty(name="止帧", default=24, min=-100000, max=100000)
+    fbp_plant_blend_in: IntProperty(name="渐入帧", default=3, min=0, max=60)
+    fbp_plant_blend_out: IntProperty(name="渐出帧", default=3, min=0, max=60)
 
 
 def _details(layout, context, view, title=None, icon="NONE"):
@@ -73,6 +103,7 @@ def _stage_title(layout, text, icon):
 
 def _pose(layout, context, props, advanced):
     _stage_title(layout, "姿态与关键帧曲线", "curve_filter")
+    fbp_ui.draw_fullbody_pose_section(layout, context, props, advanced, _ICONS)
     row = layout.row(align=True)
     row.operator("animation_curves.create_template", text="创建简形人形", icon="ARMATURE_DATA").kind = (
         "humanoid_fk_two_segment_v2"
@@ -105,6 +136,7 @@ def _pose(layout, context, props, advanced):
 
 def _support(layout, context, props, advanced):
     _stage_title(layout, "脚底支撑与物理修正", "foot_support")
+    fbp_ui.draw_universal_foot_plant_section(layout, context, props, _ICONS)
     primary_button(layout, "animation_curves.support_diagnostic", "检查脚底支撑区间", icon="VIEWZOOM",
                    icon_value=_ICONS.action_id("foot_support"))
     row = layout.row(align=True)

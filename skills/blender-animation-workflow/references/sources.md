@@ -9,10 +9,13 @@
 - [自研插件动作映射（绑定/动画/相机）](../../../../work/audit/<batch>/)
 - 公共入口：`./blenderctl.ps1`
 - 固定插件工作目录：`<PROJECT_ROOT>\tools\animation_curves_workflow_addon`
-- Windows 交付安装包：`<PROJECT_ROOT>\deliveries\animation_curves_workflow_0.4.4_windows.zip`
+- Windows 交付安装包：`<PROJECT_ROOT>\deliveries\animation_curves_workflow_0.7.0_windows.zip`
 
 ## 专项实测与交付证据
 
+- **v0.7.0 全身联动摆姿、神经先验与通用防滑踩实验收**：
+  - 四类骨架（C94 / Rigify / Mixamo / Generic FK）10 项 CLI 与独立冷重开验收：`work/audit/<batch>/acceptance_summary.json`
+  - 神经姿态先验 A/B 对照、性能基准与冷重开验收：`work/audit/<batch>/acceptance_v070_summary.json`
 - **六项姿态编辑实测**：`work/audit/<batch>/`
 - **四人项目写入实跑**：`work/audit/<batch>/`
 - **冻结素材公共入口、冷开与重放**：`work/audit/<batch>/`

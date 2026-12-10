@@ -1,8 +1,8 @@
 ---
 name: blender-animation-workflow
-description: 使用 Animation Curves Workflow 创建简形 FK 角色、编辑受管姿态、诊断脚底支撑、编排双人灯光与四人多事件及音乐节拍卡点、复用动作片段、接续手调曲线并录制原生实体视口预览。接到角色关键帧表演、双人或多人对手戏、动作卡点调速、素材复用或动画预览交付任务时使用。
+description: 使用 Animation Curves Workflow 执行三维视口全身联动摆姿（含神经姿态先验、通用脚底踩实防滑与复杂曲面指尖贴面）、创建简形 FK 角色、编辑受管姿态、诊断脚底支撑、编排双人灯光与四人多事件及音乐节拍卡点、复用动作片段、接续手调曲线并录制原生实体视口预览。接到角色全身摆姿、踩实防滑、关键帧表演、双人或多人对手戏、动作卡点调速、素材复用或动画预览交付任务时使用。
 metadata:
-  version: "1.0.0"
+  version: "0.7.0"
 ---
 
 # 动画曲线工作流
@@ -13,7 +13,7 @@ metadata:
 
 ### 1. 准备副本并摸清工程
 
-在 `runtime/audit/<批次名>/` 下建好独立的作业目录，复制一份私有工作副本再开工。保留原文件当对照，改坏了随时退回。
+在 `work/audit/<批次名>/` 下建好独立的作业目录，复制一份私有工作副本再开工。保留原文件当对照，改坏了随时退回。
 
 先跑只读检查摸清场景里的角色名、Action、Action Slot、通道和当前事件记录：
 
@@ -97,7 +97,16 @@ $ctl = './blenderctl.ps1'
 - `pose` 以骨名限定 `breakdown`、`push`、`relax` 或 `mirror_paste`。镜像需在 `options.source_bones` 单独指定来源骨骼。`motion_paths` 按选定骨骼生成或清除原生轨迹缓存。
 - `pose_asset` 用 `capture` 生成 Asset Browser 的本地 Action 位姿资产，再用 `apply` 从同工程的 `asset_name` 取姿，并在指定帧写入选定骨骼。需要从其他工程复用时，先在 Asset Browser 追加对应 Action。
 
-0.5.0 精简 ZIP 包含插件代码和运行配置。CHARGE 教学样本及冻结的支撑实验资源沿用原来的工作区资源。
+### 全身联动摆姿、神经姿态先验与通用踩实防滑（v0.7.0）
+
+`animation_curves_workflow_addon` v0.7.0 内置纯 C99 差分二次规划内核（静态链接 MIT `daqp` 求解器并附带纯 NumPy 透明回退，2333 骨 C94 角色单帧求解与写回约 2.57 ms）以及热插拔轻量级残差 MLP 神经姿态先验（`weights/pose_prior_v1.bin`，1.84 MB，基于商用无障碍的 CMU Mocap 与 CC-BY-4.0 100STYLE 离线训练，纯 C99 AVX2 推理，零 PyTorch/ONNX 外部依赖）。自动兼容 C94 生产骨架、Modular Human / Rigify、Auto-Rig Pro、CloudRig、Mixamo / BVH、VRM / MMD 以及任意自定义 FK 骨架（可在 `A·动画 → 姿态` 手动映射与 T-pose 校准），全流程严格保护全部手指骨与面部控制骨不改动：
+
+- **三维视口双模式与原生快捷键交互**：在 `A·动画 → 姿态` 点击「启动全身摆姿」进入模态会话，提供三种联动范围：**全身平滑联动（`SMART`，默认推荐，头/手自上而下带动胸腔骨盆与踏地腿、脚自下而上带动骨盆与重心、未触碰手臂保持自然且不强行拉偏非对称站姿）**、**仅当前肢体（`LOCAL`）**、**全身深度先验（`FULLBODY`，配合 0%–100% 神经先验强度滑条）**。按 `M` 切换**人偶点击模式**（抓网格反查主导权重骨）与**关节柄模式**；除直接左键拖拽外，完整支持 Blender 原生点选后快捷键：`G`（视图平面移动）、`GG`（沿骨骼轴滑移）、`R`（视图旋转）、`RR`（自由轨迹球）、`L`（注视目标）、`X/Y/Z` 与 `XX/YY/ZZ`（自动对齐当前全局/局部变换坐标系）、`Shift+X/Y/Z`（平面锁）、`Shift` 精细微调、`Alt+X` 或 Blender 姿态模式右上角 X 镜像开关（实时同步 `rig.pose.use_mirror_x`）、`Ctrl`（或侧栏表面贴合）触发复杂曲面指尖精准防穿插贴面（原生 C BVH 避障）、`A + Alt+G/R/S` 或侧栏「一键复位全身姿态」、`F` 冻结/解冻、`Shift+F` 切换双脚平脚/脚尖翻滚/脚跟枢轴/悬空（拖小腿默认保踏地，提离超 8 cm 自动解锁、放回 2.5 cm 内自动复踏）、`K` 写入关键帧、`Ctrl+Z` 多步撤销。
+- **零串轴限位与防反屈稳定**：标准关节按零位基准直接对齐 Blender 本地 `LIMIT_ROTATION`（深蹲屈膝或大幅屈肘时锁定轴绝不串轴），并对膝盖/手肘叠加解剖防反屈上限，多部位连续摆姿零跳变。
+- **日常姿态工具**：`A·动画 → 姿态` 提供中间过渡（Breakdown）、夸张推姿（Push）、柔化松弛（Relax，可选骨盆跟随）、左右镜像粘贴、本地姿态资产保存/套用与骨骼运动轨迹开关；`A·动画 → 支撑` 提供一键帧区间踩实防滑。
+- **公共 CLI 自动化入口**（通过 `animation production` 提交 `op: "fullbody_pose"` 与 `op: "foot_plant"`）：支持 `FLAT` / `TOE_ROLL` / `HEEL_PIVOT` 三模式脚锚、`position` / `rotation` / `look_at` / `freeze` 空间约束、`neural_prior_strength`（`0.0`–`1.0`）以及 `FK` / `AUTO_FK_IK` / `NLA_LAYER` 三种写回模式，实测帧区间踩实水平与垂直滑移误差 ≤ 1 毫米。细则与请求模板见 [全身联动摆姿与通用防滑踩实](references/fullbody-pose.md)。
+
+精简发行 ZIP 包含插件源码、编译内核、轻量神经先验权重与第三方许可声明；CHARGE 教学样本及冻结的支撑实验资源继续沿用独立工作区资源。
 
 ## 交给下游
 
@@ -121,6 +130,7 @@ $ctl = './blenderctl.ps1'
 
 ## 参考
 
+- [全身联动摆姿与通用防滑踩实](references/fullbody-pose.md)
 - [角色姿态与支撑](references/pose-and-support.md)
 - [双人灯光事件与音乐卡点](references/events-and-cues.md)
 - [多事件工程与完整片段](references/project-and-clip-events.md)

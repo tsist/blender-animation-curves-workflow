@@ -1,6 +1,6 @@
 """Shared entry for Blender 5.3 production animation operations."""
 
-from . import native, production_graph, production_layers, production_motion, production_pose, production_rotation, production_slot
+from . import fullbody_pose, native, production_graph, production_layers, production_motion, production_pose, production_rotation, production_slot
 
 
 def _object(context, name):
@@ -26,6 +26,17 @@ def apply(context, request):
         'pose': ({'object', 'tool', 'bones'}, {'frame', 'options'}),
         'motion_paths': ({'object', 'bones', 'enabled'}, {'options'}),
         'pose_asset': ({'object', 'tool', 'bones', 'asset_name'}, {'frame'}),
+        'fullbody_pose': (
+            {'object', 'constraints'},
+            {'frame', 'write_mode', 'layer_name', 'use_com', 'com_target',
+             'use_floor_collision', 'floor_z', 'use_self_collision', 'capsule_scale',
+             'neural_prior_strength', 'max_iters', 'mapping_override'},
+        ),
+        'foot_plant': (
+            {'object', 'sides', 'frame_start', 'frame_end'},
+            {'mode', 'floor_z', 'blend_in', 'blend_out', 'write_mode',
+             'layer_name', 'use_self_collision', 'mapping_override'},
+        ),
     }
     operation = request.get('op')
     if not isinstance(operation, str) or operation not in fields:
@@ -54,4 +65,8 @@ def apply(context, request):
         return production_pose.motion_paths(context, target, **params)
     if operation == 'pose_asset':
         return production_pose.pose_asset(context, target, **params)
+    if operation == 'fullbody_pose':
+        return fullbody_pose.cli_ops.apply_fullbody_pose(context, target, **params)
+    if operation == 'foot_plant':
+        return fullbody_pose.cli_ops.apply_foot_plant(context, target, **params)
     return production_rotation.convert(context, target, **params)

@@ -35,7 +35,7 @@ def _pose_context(context, owner, bones, frame=None, extra_bones=()):
     scene, layer = context.scene, context.view_layer
     active, selected = layer.objects.active, tuple(context.selected_objects)
     if context.mode != 'OBJECT' and (context.mode != 'POSE' or active != owner
-                                     or context.objects_in_mode != (owner,)):
+                                     or tuple(context.objects_in_mode) != (owner,)):
         native.fail('CONFLICT', 'Close other edit modes before invoking native pose tools')
     old_active_bone = owner.data.bones.active
     selected_bones = [bone for bone in owner.pose.bones if bone.select]
