@@ -43,6 +43,75 @@ def _snapshot_protected_channels(rig: bpy.types.Object, protected_bones: List[st
     return out
 
 
+def apply_hand_pose(context, owner, *, prop, side, mode, point, normal, tangent=None,
+                    frame=None, place_wrist=True, strength=1., fixed_digits=()):
+    """Write a keyed grasp to a private Action in the managed candidate."""
+    from . import finger_pose
+    _require(owner.type == 'ARMATURE' and prop.type == 'MESH', 'INVALID_REQUEST', '需要角色骨架和道具网格')
+    for v in (point, normal, *((tangent,) if tangent is not None else ())):
+        _require(isinstance(v, (list, tuple)) and len(v) == 3 and all(math.isfinite(x) for x in v),
+                 'INVALID_REQUEST', '抓点和方向需要三个有限数值')
+    _require(Vector(normal).length > 1e-8 and (tangent is None or Vector(tangent).length > 1e-8),
+             'INVALID_REQUEST', '表面方向不能为零')
+    _require(type(place_wrist) is bool and math.isfinite(strength) and 0 <= strength <= 1
+             and isinstance(fixed_digits, (list, tuple)) and set(fixed_digits) <= set(finger_pose.DIGITS),
+             'INVALID_REQUEST', '无效的手腕、强度或固定手指设置')
+    frame = context.scene.frame_current_final if frame is None else frame
+    _require(type(frame) in (int, float) and math.isfinite(frame), 'INVALID_REQUEST', '关键帧必须是有限数值')
+    context.scene.frame_set(math.floor(frame), subframe=frame % 1)
+    plan = finger_pose.make_contact(owner, side, prop, point, normal, tangent, mode, context=context)
+    if place_wrist:
+        finger_pose.fit_wrist_pose(context, plan)
+    body = finger_pose.solve_wrist(context, plan) if place_wrist else ()
+    result = finger_pose.apply_fingers(context, plan, strength=strength, fixed_digits=fixed_digits)
+    mapping = plan.mapping.body
+    keys = finger_pose.write_pose_keys(owner, [*body, *result['written_bones']], frame,
+                                       key_location_bones={mapping.role_to_bone['hips'],
+                                                           *(spec.target_bone for spec in mapping.ik_specs.values())})
+    return {'frame': frame, **result, **keys}
+
+
+def edit_prop_contact(context, prop, *, command, **params):
+    from . import prop_contact as pc
+    commands = {
+        'configure': ({'rig', 'start', 'end'}, set()),
+        'capture': ({'side', 'start', 'end'}, {'blend', 'frame'}),
+        'driver': ({'driver', 'frame'}, set()),
+        'check_hands': (set(), {'half_frames'}),
+        'rebuild': (set(), set()), 'bake': (set(), set()), 'restore': (set(), set()),
+    }
+    _require(prop.type == 'MESH' and command in commands, 'INVALID_REQUEST', '需要道具网格和有效交接操作')
+    required, optional = commands[command]
+    _require(required <= params.keys() <= required | optional, 'INVALID_REQUEST', '交接操作的字段不匹配')
+    _require(all(type(value) is int for key, value in params.items() if key in ('start','end','blend','frame')),
+             'INVALID_REQUEST', '接触区间和切换帧需要整数')
+    if not hasattr(bpy.types.Object, 'acw_prop_contact'):
+        pc.register()
+    if command == 'check_hands':
+        from . import hand_overlap
+        _require(type(params.get('half_frames', True)) is bool, 'INVALID_REQUEST', '包含半帧需要布尔值')
+        return hand_overlap.inspect(context, prop, **params)
+    if command == 'configure':
+        pc.configure(prop, **params)
+    elif command == 'capture':
+        _require(prop.acw_prop_contact.rig is not None and params['side'] in ('L','R'),
+                 'INVALID_REQUEST', '请先配置角色并指定左手或右手')
+        if 'frame' in params:
+            context.scene.frame_set(params.pop('frame'))
+        names = pc._finger_bones(prop.acw_prop_contact.rig, params['side'])
+        pc.add_contact(context, prop, **params, finger_bones=names)
+    elif command == 'driver':
+        pc.set_driver(prop, **params)
+    elif command == 'rebuild':
+        return pc.rebuild(context, prop)
+    elif command == 'bake':
+        return pc.bake(context, prop)
+    else:
+        pc.restore_source(context, prop)
+    return {'operation': command, 'prop': prop.name, 'intervals': len(prop.acw_prop_contact.contacts),
+            'driver_changes': len(prop.acw_prop_contact.drivers)}
+
+
 def apply_fullbody_pose(
     context: bpy.types.Context,
     owner: bpy.types.Object,
@@ -136,11 +205,14 @@ def apply_fullbody_pose(
             cnt = int(model.dof_count[bi])
             dof_frozen[off:off + cnt] = 1
         elif ctype in ("position", "anchor_position"):
+            loc_off = tuple(float(v) for v in c.get("local_offset", (0.0, 0.0, 0.0)))
+            _require(len(loc_off) == 3 and all(map(math.isfinite, loc_off)), "INVALID_REQUEST",
+                     "local_offset must contain three finite coordinates")
             tpos = c.get("target")
             if tpos is None and isinstance(c.get("delta"), list) and len(c["delta"]) == 3:
-                tpos = (w0[bi] + np.asarray(c["delta"], dtype=np.float64)).tolist()
+                start_point = w0[bi] + wr0[bi] @ loc_off
+                tpos = (start_point + np.asarray(c["delta"], dtype=np.float64)).tolist()
             _require(isinstance(tpos, (list, tuple)) and len(tpos) == 3, "INVALID_REQUEST", "position constraint requires target [x,y,z] or delta [dx,dy,dz]")
-            loc_off = tuple(float(v) for v in c.get("local_offset", (0.0, 0.0, 0.0)))
             tt = qp.TASK_POS_L2_ANCHOR if ctype == "anchor_position" else qp.TASK_POS_L3
             wp = float(c.get("weight", 1e7 if tt == qp.TASK_POS_L2_ANCHOR else 220.0))
             resolved_specs.append({
@@ -190,6 +262,22 @@ def apply_fullbody_pose(
         return out
 
     tasks = _build_tasks_for_model(model, anchors)
+    # A free hand retains some of its original world-space placement on a reach.
+    # Explicit targets on either arm take precedence over this soft preference.
+    arm_parts = ("shoulder", "upper_arm", "forearm", "hand")
+    commanded = {sp.get("role") for sp in resolved_specs}
+    active_sides = {side for side in ("L", "R")
+                    if any(f"{part}.{side}" in commanded for part in arm_parts)}
+    idle_hand_tasks = []
+    if len(active_sides) == 1:
+        other = "hand.R" if "L" in active_sides else "hand.L"
+        if other in idx:
+            displacements = [np.asarray(sp['target']) - w0[idx[sp['role']]] - wr0[idx[sp['role']]] @ sp['loc_off']
+                             for sp in resolved_specs if sp['type'] == 'pos' and sp['role'].startswith('hand.')]
+            reach = max(displacements, key=np.linalg.norm, default=np.zeros(3))
+            follow = reach * min(.035, .008 * mapping.height_m / max(.001, np.linalg.norm(reach)))
+            idle_hand_tasks.append(qp.SpatialTask(idx[other], qp.TASK_POS_L3,
+                                   target_pos=tuple(w0[idx[other]] + follow), weight_pos=3000.))
 
     # Default CoM target = midpoint of planted feet (or current hips XY)
     if com_target is not None:
@@ -210,6 +298,11 @@ def apply_fullbody_pose(
     prior_tasks: List[qp.SpatialTask] = []
     if prior_s > 1e-4:
         tp0 = time.perf_counter()
+        head_name = mapping.role_to_bone.get("head")
+        head_forward = None
+        if head_name:
+            head_rest = (owner.matrix_world @ owner.data.bones[head_name].matrix_local).to_quaternion()
+            head_forward = tuple(head_rest.inverted() @ Vector(mapping.front_axis_world))
         prior_tasks, _ = npr.build_prior_guidance_tasks(
             model, w0, wr0, tasks,
             prior_strength=prior_s,
@@ -217,9 +310,69 @@ def apply_fullbody_pose(
             height_m=mapping.height_m,
             front_axis_world=mapping.front_axis_world,
             dof_frozen=dof_frozen,
-            com_target=com_t if use_com else None,
+            com_target=com_target if use_com else None,
+            interactive_baseline=True,
+            head_forward_local=head_forward,
         )
         prior_ms = (time.perf_counter() - tp0) * 1000.0
+
+    if prior_s > 1e-4 and npr.prior_status()["available"]:
+        height = mapping.height_m
+        supports = [spec for spec in resolved_specs if spec["type"] == "foot_contact"]
+        stance_tasks = [
+            task for spec in supports
+            for task in fc.build_foot_contact_tasks(
+                anchors[spec["side"]], spec["mode"], spec["target_h"], spec["target_b"],
+                spec["target_t"], spec["floor_z"],
+            )
+        ]
+        motion = max((
+            np.linalg.norm(np.asarray(t.target_pos) - w0[t.bone_idx] - wr0[t.bone_idx] @ t.local_offset)
+            for t in tasks if t.task_type == qp.TASK_POS_L3 and t.weight_pos > 0.0
+        ), default=0.0)
+        if use_com and com_target is None:
+            masses = np.maximum(model.bone_mass, 0.0)
+            centers = w0 + (wr0 @ model.bone_com_local[..., None])[..., 0]
+            current_com = np.average(centers, axis=0, weights=masses)
+            contact_motion = max((
+                np.linalg.norm((np.asarray(t.target_pos) - w0[t.bone_idx] - wr0[t.bone_idx] @ t.local_offset)[:2])
+                for t in stance_tasks
+            ), default=0.0)
+            support_centers = {
+                "FLAT": ("target_h", "target_b"),
+                "TOE_ROLL": ("target_b", "target_t"),
+                "HEEL_PIVOT": ("target_h",),
+            }
+            support = (
+                np.mean([np.mean([spec[key] for key in support_centers[spec["mode"]]], axis=0)
+                         for spec in supports], axis=0)
+                if supports else current_com
+            )
+            travel = min(1.0, max(motion, contact_motion) / (0.18 * height))
+            travel = travel * travel * (3.0 - 2.0 * travel)
+            blend = (1.0 - travel) * current_com + travel * support
+            com_t = (float(blend[0]), float(blend[1]), float(rpos[2]))
+
+        if prior_tasks:
+            constrained_roles = {model.bone_names[t.bone_idx] for t in tasks}
+            # Preserve the untouched arm's local pose as its parent follows the torso.
+            # Keep this a soft preference so real contacts and collision can still win.
+            arm_spring = 8.0 * prior_s * min(1.0, motion / (0.07 * height))
+            for side in ("L", "R"):
+                side_roles = tuple(f"{part}.{side}" for part in arm_parts)
+                if constrained_roles.intersection(side_roles):
+                    continue
+                for role in side_roles:
+                    bi = idx.get(role)
+                    if bi is not None:
+                        off = model.dof_offset[bi]
+                        end = off + model.dof_count[bi]
+                        model.posture_weight[off:end] += arm_spring
+
+            prior_tasks.extend(fc.build_supported_reach_tasks(
+                model, w0, wr0, tasks, stance_tasks, front_axis_world=mapping.front_axis_world,
+                height_m=height, strength=prior_s, dof_frozen=dof_frozen,
+            ))
 
     cfg = qp.SolveConfig(
         max_iters=max(1, min(60, int(max_iters))),
@@ -237,7 +390,7 @@ def apply_fullbody_pose(
     t0 = time.perf_counter()
     res = qp.solve_fullbody(
         model, rpos, rquat, q0, q_ref=q0, dof_frozen=dof_frozen,
-        tasks=tasks + prior_tasks, floor_points=floor_pts, capsules=capsules, col_pairs=col_pairs, config=cfg,
+        tasks=tasks + prior_tasks + idle_hand_tasks, floor_points=floor_pts, capsules=capsules, col_pairs=col_pairs, config=cfg,
     )
     solve_ms = (time.perf_counter() - t0) * 1000.0
     _require(res.ok, "VALIDATION_FAILED", "Whole-body QP-IK solver failed to converge")
@@ -265,11 +418,12 @@ def apply_fullbody_pose(
 
     # Closed-loop outer polish against Blender's real evaluated depsgraph: compensates for
     # non-rigid stretchy/spline spines (e.g., C94 胸腔控制器 + STRETCH_TO) in ~1-2 ms.
-    def _eval_max_pos_residual_m(cur_model: qp.ArticulatedModel, cur_tasks: List[qp.SpatialTask]) -> float:
+    def _eval_pos_errors(cur_model, cur_tasks):
         dg = bpy.context.evaluated_depsgraph_get()
         re = owner.evaluated_get(dg)
         W = re.matrix_world
-        worst = 0.0
+        anchor_error = 0.0
+        target_error = 0.0
         for t in cur_tasks:
             if t.task_type not in (qp.TASK_POS_L2_ANCHOR, qp.TASK_POS_L3):
                 continue
@@ -280,14 +434,16 @@ def apply_fullbody_pose(
             mw = W @ pbe.matrix
             pw = mw @ Vector(t.local_offset)
             err = (pw - Vector(t.target_pos)).length
-            if err > worst:
-                worst = err
-        return worst
+            if t.task_type == qp.TASK_POS_L2_ANCHOR:
+                anchor_error = max(anchor_error, err)
+            else:
+                target_error = max(target_error, err)
+        return anchor_error, target_error
 
     cur_model, cur_tasks = model, tasks
-    best_eval_m = _eval_max_pos_residual_m(cur_model, cur_tasks)
+    eval_errors = _eval_pos_errors(cur_model, cur_tasks)
     for _refine_pass in range(2):
-        if best_eval_m <= 0.001:  # <= 1.0 mm already tight
+        if max(eval_errors) <= 0.001:
             break
         prev_snap = fw.snapshot_bones(owner, all_bones)
         m_ref, _ = build_articulated_model(owner, mapping)
@@ -310,7 +466,10 @@ def apply_fullbody_pose(
         t_r0 = time.perf_counter()
         res_ref = qp.solve_fullbody(
             m_ref, rp_ref, rq_ref, q0_ref, q_ref=q0_ref, dof_frozen=dof_frozen,
-            tasks=t_ref + prior_tasks, floor_points=fp_ref, capsules=cap_ref, col_pairs=cp_ref, config=cfg_ref,
+            # The predicted pose is already the reference posture of this
+            # solve. Reapplying its soft effectors here competes with the
+            # animator's hand target even when that target is reachable.
+            tasks=t_ref + idle_hand_tasks, floor_points=fp_ref, capsules=cap_ref, col_pairs=cp_ref, config=cfg_ref,
         )
         solve_ms += (time.perf_counter() - t_r0) * 1000.0
         if not res_ref.ok or res_ref.max_l2_pos_err_m > res.max_l2_pos_err_m + 0.002:
@@ -319,9 +478,10 @@ def apply_fullbody_pose(
             owner, mapping, m_ref, res_ref.world_pos, res_ref.world_quat,
             exact=True, use_fast=False, sync_ik=sync_ik, ik_offsets=ik_offsets,
         )
-        cand_eval_m = _eval_max_pos_residual_m(m_ref, t_ref)
-        if cand_eval_m < best_eval_m - 1e-4:
-            best_eval_m = cand_eval_m
+        candidate_errors = _eval_pos_errors(m_ref, t_ref)
+        if (max(candidate_errors) < max(eval_errors) - 1e-4
+                and candidate_errors[0] <= max(0.001, eval_errors[0])):
+            eval_errors = candidate_errors
             res = res_ref
             cur_model, cur_tasks = m_ref, t_ref
             written = written_cand
@@ -360,11 +520,12 @@ def apply_fullbody_pose(
     mutated_protected = [bn for bn, val in protected_before.items() if protected_after.get(bn) != val]
     _require(not mutated_protected, "VALIDATION_FAILED", "Protected finger/facial bones were mutated", {"bones": mutated_protected[:10]})
 
+    # Measure the keyed result, including the active IK and NLA evaluation.
+    scene.frame_set(math.floor(frame), subframe=float(frame) % 1)
+    bpy.context.view_layer.update()
+    anchor_error, target_error = _eval_pos_errors(cur_model, cur_tasks)
     scene.frame_set(orig_frame[0], subframe=orig_frame[1])
     bpy.context.view_layer.update()
-
-    # Measure user-only L3 accuracy cleanly (excluding soft neural prior guidance tasks)
-    user_l3_err_mm = round(best_eval_m * 1000.0, 4)
 
     return {
         "status": "applied",
@@ -389,8 +550,8 @@ def apply_fullbody_pose(
             "solve_ms": round(solve_ms, 3),
             "iters_done": res.iters_done,
             "daqp_total_iters": res.daqp_total_iters,
-            "max_l2_pos_err_mm": round(res.max_l2_pos_err_m * 1000.0, 4),
-            "max_l3_pos_err_mm": user_l3_err_mm if prior_tasks else round(res.max_l3_pos_err_m * 1000.0, 4),
+            "max_l2_pos_err_mm": round(anchor_error * 1000.0, 4),
+            "max_l3_pos_err_mm": round(target_error * 1000.0, 4),
             "max_rot_err_deg": round(math.degrees(res.max_rot_err_rad), 3),
             "min_floor_clearance_mm": round(res.min_floor_clearance_m * 1000.0, 3) if res.min_floor_clearance_m < 1e5 else None,
             "min_self_col_clearance_mm": round(res.min_self_col_clearance_m * 1000.0, 3) if res.min_self_col_clearance_m < 1e5 else None,

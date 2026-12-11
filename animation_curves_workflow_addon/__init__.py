@@ -1,9 +1,9 @@
 """Animation Curves Workflow."""
 bl_info = {'name': '动画曲线工作台', 'author': 'Blender AI',
-           'version': (0, 7, 0), 'blender': (5, 3, 0),
+           'version': (0, 8, 0), 'blender': (5, 3, 0),
            'location': '三维视图 > 侧栏 > A·动画',
            'category': 'Animation', 'description': '全身联动摆姿（神经姿态先验）、通用脚底接地、姿态曲线、事件卡点与动画片段'}
-VERSION = '0.7.0-animation-production'
+VERSION = '0.8.0-animation-production'
 _REGISTERED=[]
 
 def register():

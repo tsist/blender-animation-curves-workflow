@@ -1,8 +1,8 @@
 ---
 name: blender-animation-workflow
-description: 使用 Animation Curves Workflow 执行三维视口全身联动摆姿（含神经姿态先验、通用脚底踩实防滑与复杂曲面指尖贴面）、创建简形 FK 角色、编辑受管姿态、诊断脚底支撑、编排双人灯光与四人多事件及音乐节拍卡点、复用动作片段、接续手调曲线并录制原生实体视口预览。接到角色全身摆姿、踩实防滑、关键帧表演、双人或多人对手戏、动作卡点调速、素材复用或动画预览交付任务时使用。
+description: 使用 Animation Curves Workflow 执行 Blender 全身摆姿、脚底踩实、五指摆姿与皮肤接触、道具交接和关键帧烘焙。也适用于简形 FK 角色、受管姿态、双人或多人对手戏、动作片段复用、音乐卡点和实体视口录屏。
 metadata:
-  version: "0.7.0"
+  version: "0.8.0"
 ---
 
 # 动画曲线工作流
@@ -88,7 +88,7 @@ $ctl = './blenderctl.ps1'
 
 先用 `discover --product animation` 核对本机入口。公共 `production.run` 的 `domain` 设为 `animation`。局部表演默认用 `correction` 新建独立 NLA 修正层。点名已有层可追加键，`layer_state` 调权重和静音。直接改底层只用明确的 `slot` 请求，提供对象、Action 名、Slot identifier 和受保护帧。受管 NLA 底层另传确切 `base_track`，操作帧使用 Action 本地帧，也可点名普通 PoseBone 的原生位移、旋转和缩放通道。其他 Slot 与同槽共用者维持原绑定。
 
-`transfer` 逐帧读源世界矩阵，可带目标帧偏移，回执对照目标矩阵误差。`rotate` 隔离目标 Action 后转换旋转表示，长弧画面用含子帧的数值检查。无法安全保留任意 NLA、共享对象、线性旋转外推或半组四元数底层时会返回冲突。不同源工程可同批并行；同一工程的修正、转换有顺序时，显式接前项工作副本。冷开核对修正层静音后底层恢复、范围外姿态及邻 Slot。[本机候选调用](<<PROJECT_ROOT>/work/blender53-production-operations/README.md>)
+`transfer` 逐帧读源世界矩阵，可带目标帧偏移，回执对照目标矩阵误差。`rotate` 隔离目标 Action 后转换旋转表示，长弧画面用含子帧的数值检查。无法安全保留任意 NLA、共享对象、线性旋转外推或半组四元数底层时会返回冲突。不同源工程可同批并行。同一工程的修正、转换有顺序时，显式接前项工作副本。冷开核对修正层静音后底层恢复、范围外姿态及邻 Slot。
 
 使用 `animation production --file <绝对工程> --expected-sha256 <源指纹> --manifest <操作JSON>` 可直接提交 0.5.0 的候选作业。该命令与 `production.run` 共用后台作业、源文件保护和回执。目标曲线用精确的 `path` 和 `index` 指定，回执会列出与驱动重叠的地址。对 Rigify 生成的驱动骨骼，在绑定侧查对应的可编辑控制器。
 
@@ -97,16 +97,12 @@ $ctl = './blenderctl.ps1'
 - `pose` 以骨名限定 `breakdown`、`push`、`relax` 或 `mirror_paste`。镜像需在 `options.source_bones` 单独指定来源骨骼。`motion_paths` 按选定骨骼生成或清除原生轨迹缓存。
 - `pose_asset` 用 `capture` 生成 Asset Browser 的本地 Action 位姿资产，再用 `apply` 从同工程的 `asset_name` 取姿，并在指定帧写入选定骨骼。需要从其他工程复用时，先在 Asset Browser 追加对应 Action。
 
-### 全身联动摆姿、神经姿态先验与通用踩实防滑（v0.7.0）
+### 全身摆姿、五指接触与道具交接（v0.8.0）
 
-`animation_curves_workflow_addon` v0.7.0 内置纯 C99 差分二次规划内核（静态链接 MIT `daqp` 求解器并附带纯 NumPy 透明回退，2333 骨 C94 角色单帧求解与写回约 2.57 ms）以及热插拔轻量级残差 MLP 神经姿态先验（`weights/pose_prior_v1.bin`，1.84 MB，基于商用无障碍的 CMU Mocap 与 CC-BY-4.0 100STYLE 离线训练，纯 C99 AVX2 推理，零 PyTorch/ONNX 外部依赖）。自动兼容 C94 生产骨架、Modular Human / Rigify、Auto-Rig Pro、CloudRig、Mixamo / BVH、VRM / MMD 以及任意自定义 FK 骨架（可在 `A·动画 → 姿态` 手动映射与 T-pose 校准），全流程严格保护全部手指骨与面部控制骨不改动：
-
-- **三维视口双模式与原生快捷键交互**：在 `A·动画 → 姿态` 点击「启动全身摆姿」进入模态会话，提供三种联动范围：**全身平滑联动（`SMART`，默认推荐，头/手自上而下带动胸腔骨盆与踏地腿、脚自下而上带动骨盆与重心、未触碰手臂保持自然且不强行拉偏非对称站姿）**、**仅当前肢体（`LOCAL`）**、**全身深度先验（`FULLBODY`，配合 0%–100% 神经先验强度滑条）**。按 `M` 切换**人偶点击模式**（抓网格反查主导权重骨）与**关节柄模式**；除直接左键拖拽外，完整支持 Blender 原生点选后快捷键：`G`（视图平面移动）、`GG`（沿骨骼轴滑移）、`R`（视图旋转）、`RR`（自由轨迹球）、`L`（注视目标）、`X/Y/Z` 与 `XX/YY/ZZ`（自动对齐当前全局/局部变换坐标系）、`Shift+X/Y/Z`（平面锁）、`Shift` 精细微调、`Alt+X` 或 Blender 姿态模式右上角 X 镜像开关（实时同步 `rig.pose.use_mirror_x`）、`Ctrl`（或侧栏表面贴合）触发复杂曲面指尖精准防穿插贴面（原生 C BVH 避障）、`A + Alt+G/R/S` 或侧栏「一键复位全身姿态」、`F` 冻结/解冻、`Shift+F` 切换双脚平脚/脚尖翻滚/脚跟枢轴/悬空（拖小腿默认保踏地，提离超 8 cm 自动解锁、放回 2.5 cm 内自动复踏）、`K` 写入关键帧、`Ctrl+Z` 多步撤销。
-- **零串轴限位与防反屈稳定**：标准关节按零位基准直接对齐 Blender 本地 `LIMIT_ROTATION`（深蹲屈膝或大幅屈肘时锁定轴绝不串轴），并对膝盖/手肘叠加解剖防反屈上限，多部位连续摆姿零跳变。
-- **日常姿态工具**：`A·动画 → 姿态` 提供中间过渡（Breakdown）、夸张推姿（Push）、柔化松弛（Relax，可选骨盆跟随）、左右镜像粘贴、本地姿态资产保存/套用与骨骼运动轨迹开关；`A·动画 → 支撑` 提供一键帧区间踩实防滑。
-- **公共 CLI 自动化入口**（通过 `animation production` 提交 `op: "fullbody_pose"` 与 `op: "foot_plant"`）：支持 `FLAT` / `TOE_ROLL` / `HEEL_PIVOT` 三模式脚锚、`position` / `rotation` / `look_at` / `freeze` 空间约束、`neural_prior_strength`（`0.0`–`1.0`）以及 `FK` / `AUTO_FK_IK` / `NLA_LAYER` 三种写回模式，实测帧区间踩实水平与垂直滑移误差 ≤ 1 毫米。细则与请求模板见 [全身联动摆姿与通用防滑踩实](references/fullbody-pose.md)。
-
-精简发行 ZIP 包含插件源码、编译内核、轻量神经先验权重与第三方许可声明；CHARGE 教学样本及冻结的支撑实验资源继续沿用独立工作区资源。
+1. 在姿态模式打开「A·动画 → 姿态」，点击「启动全身联动摆姿」。`M` 切换人偶和控制柄。用 `F` 固定位置，`Shift+F` 锁定变换通道，`K` 插入关键帧。两脚落地模式分别在侧栏设置。按 `Ctrl` 拖到道具表面，松手后用实际食指蒙皮校正。
+2. 摆握姿时，在「五指摆姿与表面接触」选择手侧、握法与道具表面。用「锁定手指」保留已贴稳的指腹，再用「只调整一根手指」或「固定指腹并调整指向」修正。**5 毫米薄片侧捏只提供自动初姿，近景需要逐指手调。**
+3. 在「持物与换手」记录两手握姿，填写接住和松开帧，在重叠帧切换主导者。用「重算预览」和「检查双手蒙皮相交」检查动作。从「烘焙关键帧」生成角色与道具的普通动作，再在未启用插件的 Blender 中重开，检查抓点、双手轮廓和撤手路径。
+4. 工作区配有 `blenderctl.ps1` 时，用 `animation production` 调用 `fullbody_pose`、`foot_plant`、`hand_pose` 或 `prop_contact`。全身使用 0.7.1 的姿态先验权重，五指通过独立的指节与皮肤接触求解。[操作和请求示例](references/fullbody-pose.md)
 
 ## 交给下游
 
@@ -130,7 +126,7 @@ $ctl = './blenderctl.ps1'
 
 ## 参考
 
-- [全身联动摆姿与通用防滑踩实](references/fullbody-pose.md)
+- [全身摆姿、手部接触与道具交接](references/fullbody-pose.md)
 - [角色姿态与支撑](references/pose-and-support.md)
 - [双人灯光事件与音乐卡点](references/events-and-cues.md)
 - [多事件工程与完整片段](references/project-and-clip-events.md)

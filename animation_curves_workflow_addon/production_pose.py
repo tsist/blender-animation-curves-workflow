@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import math
 
 import bpy
+from mathutils import Quaternion, Vector
 
 from . import native
 from .production_drivers import require_undriven
@@ -189,6 +190,92 @@ def _edit(context, owner, bones, frame, edit, *, extra_bones=()):
         raise
 
 
+def _neighbor_frames(curves, frame):
+    previous = following = None
+    for curve in curves:
+        for key in curve.keyframe_points:
+            time = key.co.x
+            if time < frame - 1e-5 and (previous is None or time > previous):
+                previous = time
+            elif time > frame + 1e-5 and (following is None or time < following):
+                following = time
+    return previous, following
+
+
+def _blend_rotation(current, previous, following, ratio, factor, tool):
+    midpoint = previous.slerp(following, factor if tool == 'breakdown' else ratio)
+    if tool == 'breakdown':
+        return midpoint
+    if tool == 'relax':
+        return current.slerp(midpoint, factor)
+    delta = midpoint.inverted() @ current
+    if delta.w < 0:
+        delta.negate()
+    axis, angle = delta.to_axis_angle()
+    return (current @ Quaternion(axis, angle * factor)).normalized()
+
+
+def _blend_adjacent_keys(context, owner, bones, tool, factor):
+    animation = owner.animation_data
+    if animation is None or animation.action is None or animation.action_slot is None:
+        native.fail('NOT_FOUND', 'Pose blending requires a bound Action Slot')
+    _, bag = _slot_bags(animation.action)[animation.action_slot.identifier]
+    frame = context.scene.frame_current_final
+    for bone in bones:
+        rotation = {'QUATERNION': 'rotation_quaternion', 'AXIS_ANGLE': 'rotation_axis_angle'
+                    }.get(bone.rotation_mode, 'rotation_euler')
+        for prop in ('location', rotation, 'scale'):
+            value = getattr(bone, prop)
+            path = bone.path_from_id(prop)
+            curves = [bag.fcurves.find(path, index=i) for i in range(len(value))]
+            members = [curve for curve in curves if curve is not None]
+            if not members:
+                continue
+            # A partial four-component rotation would no longer describe an orientation.
+            if prop in ('rotation_quaternion', 'rotation_axis_angle'):
+                if any(curve.lock or curve.mute or curve.modifiers or curve.sampled_points for curve in members):
+                    continue
+                previous, following = _neighbor_frames(members, frame)
+                if previous is None or following is None:
+                    continue
+                def orientation(time):
+                    values = [curve.evaluate(time) if curve else value[i] for i, curve in enumerate(curves)]
+                    if prop == 'rotation_quaternion':
+                        return Quaternion(values).normalized()
+                    axis = Vector(values[1:])
+                    return Quaternion(axis, values[0]) if axis.length_squared else Quaternion()
+
+                current = orientation(frame)
+                result = _blend_rotation(current, orientation(previous), orientation(following),
+                                         (frame - previous) / (following - previous), factor, tool)
+                if current.dot(result) < 0:
+                    result.negate()
+                if prop == 'rotation_quaternion':
+                    bone.rotation_quaternion = result
+                else:
+                    axis, angle = result.to_axis_angle()
+                    bone.rotation_axis_angle = (angle, *axis)
+                continue
+
+            locks = {'location': bone.lock_location, 'rotation_euler': bone.lock_rotation,
+                     'scale': bone.lock_scale}[prop]
+            for index, curve in enumerate(curves):
+                if curve is None or locks[index] or curve.lock or curve.mute or curve.modifiers or curve.sampled_points:
+                    continue
+                previous, following = _neighbor_frames((curve,), frame)
+                if previous is None or following is None:
+                    continue
+                left, right = curve.evaluate(previous), curve.evaluate(following)
+                ratio = factor if tool == 'breakdown' else (frame - previous) / (following - previous)
+                midpoint = left + (right - left) * ratio
+                if tool == 'breakdown':
+                    value[index] = midpoint
+                elif tool == 'relax':
+                    value[index] += (midpoint - value[index]) * factor
+                else:
+                    value[index] += (value[index] - midpoint) * factor
+
+
 def apply(context, owner, *, tool, bones, frame=None, options=None):
     bones = _bones(owner, bones)
     options = {} if options is None else options
@@ -211,7 +298,13 @@ def apply(context, owner, *, tool, bones, frame=None, options=None):
         operator = getattr(bpy.ops.pose, tool)
 
         def edit():
-            _run(operator, **options)
+            if options.keys() - {'factor'}:
+                _run(operator, **options)
+            else:
+                factor = options.get('factor', 0.5)
+                if type(factor) not in (int, float) or not 0.0 <= factor <= 1.0:
+                    native.fail('INVALID_REQUEST', 'Pose blend factor must be between zero and one')
+                _blend_adjacent_keys(context, owner, bones, tool, factor)
     else:
         native.fail('INVALID_REQUEST', 'Unknown native pose tool', {'tool': tool})
     return {**_edit(context, owner, bones, frame, edit, extra_bones=source_bones), 'tool': tool}

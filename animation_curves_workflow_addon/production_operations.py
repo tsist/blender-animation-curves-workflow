@@ -37,6 +37,9 @@ def apply(context, request):
             {'mode', 'floor_z', 'blend_in', 'blend_out', 'write_mode',
              'layer_name', 'use_self_collision', 'mapping_override'},
         ),
+        'hand_pose': ({'object', 'prop', 'side', 'mode', 'point', 'normal'},
+                      {'tangent', 'frame', 'place_wrist', 'strength', 'fixed_digits'}),
+        'prop_contact': ({'object', 'command'}, {'rig', 'side', 'start', 'end', 'blend', 'frame', 'driver', 'half_frames'}),
     }
     operation = request.get('op')
     if not isinstance(operation, str) or operation not in fields:
@@ -69,4 +72,11 @@ def apply(context, request):
         return fullbody_pose.cli_ops.apply_fullbody_pose(context, target, **params)
     if operation == 'foot_plant':
         return fullbody_pose.cli_ops.apply_foot_plant(context, target, **params)
+    if operation == 'hand_pose':
+        params['prop'] = _object(context, params['prop'])
+        return fullbody_pose.cli_ops.apply_hand_pose(context, target, **params)
+    if operation == 'prop_contact':
+        if 'rig' in params:
+            params['rig'] = _object(context, params['rig'])
+        return fullbody_pose.cli_ops.edit_prop_contact(context, target, **params)
     return production_rotation.convert(context, target, **params)

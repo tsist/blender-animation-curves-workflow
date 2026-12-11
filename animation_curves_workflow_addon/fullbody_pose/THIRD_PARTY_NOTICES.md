@@ -13,6 +13,8 @@ This subpackage bundles permissive open-source solver code and independently tra
 ## 2. Training Data Attribution for `weights/pose_prior_v1.bin`
 The compact residual MLP weights (`weights/pose_prior_v1.bin`, FBP1 format) were trained from scratch on two commercially permissible human motion capture datasets (no raw motion capture files or non-commercial character meshes are redistributed in this addon):
 
+In 0.7.1 these weights were fine-tuned on pairs of frames from the original training clips. The model retains the FBP1 layout and predicts the change from an existing pose under sparse positional controls. The supervised targets for unobserved joints come from the motion capture data listed below.
+
 ### 2.1 100STYLE Motion Capture Dataset
 - **Authors**: Ian Mason, Sebastian Starke, and Taku Komura (*"Real-Time Style Modelling of Human Locomotion via Feature-Wise Transformations and Local Motion Phases"*, PACMCGIT 2022, DOI: `10.1145/3522618`)
 - **Retargeted BVH Distribution**: Daniel Holden (`orangeduck/100style-retarget`, BVH skeletal motion archive only; excluded `Geno.fbx` mesh)

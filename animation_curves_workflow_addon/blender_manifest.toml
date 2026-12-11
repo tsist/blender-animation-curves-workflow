@@ -1,0 +1,9 @@
+schema_version = "1.0.0"
+id = "animation_curves_workflow_addon"
+type = "add-on"
+name = "动画曲线工作台"
+version = "0.8.0"
+tagline = "编辑角色姿态、曲线、事件卡点与视口预览"
+maintainer = "Blender AI"
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later"]

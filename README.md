@@ -1,49 +1,41 @@
-# Animation Curves Workflow 0.7.0
+# Animation Curves Workflow 0.8.0
 
-面向 **Blender 5.3.0** 的动画曲线与全身联动摆姿工作台（`animation_curves_workflow_addon`）及配套 AI 技能（`blender-animation-workflow`）：内置纯 C99 差分二次规划全身联动内核（静态链接 MIT `daqp`，附纯 NumPy 透明回退）、零外部依赖轻量残差 MLP 神经姿态先验、三维视口人偶/控制柄双模式实时交互、通用三模式防滑踩实、复杂曲面指尖贴面防穿插，以及完整的姿态曲线编辑、多事件音乐卡点、动作片段复用与实体视口预览体系。
+面向 **Blender 5.3.0** 的动画曲线与全身摆姿工作台。0.8.0 加入五指摆姿、逐指调整和双手道具交接。选定道具表面和握法即可生成手形。可以编辑接住、松开和切换主导者的帧，也可以把手和道具烘焙为普通关键帧。
 
-**v0.7.0 · GPL-3.0-or-later · Blender 5.3.0 (Windows x64)**。[配套技能](skills/blender-animation-workflow/SKILL.md) · [全身摆姿参考](skills/blender-animation-workflow/references/fullbody-pose.md) · [变更记录](CHANGELOG.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [v0.5.0](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.5.0) · [v0.4.4 (Blender 5.2.1 LTS)](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.4.4)
+**v0.8.0 · GPL-3.0-or-later · Blender 5.3.0（Windows x64）**。[配套技能](skills/blender-animation-workflow/SKILL.md) · [全身摆姿、手部接触与道具交接](skills/blender-animation-workflow/references/fullbody-pose.md) · [变更记录](CHANGELOG.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [旧版发行包](https://github.com/tsist/blender-animation-curves-workflow/releases)
 
 ## 下载与安装
 
-从 [Releases 页面](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.7.0) 下载发行包：
+下载 0.8.0 的插件与配套技能。[GitHub Releases](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.8.0)
 
 | 文件 | 用途 |
 | --- | --- |
-| `animation_curves_workflow_0.7.0_windows.zip` | **Blender 5.3 Windows x64 完整离线插件包**：内置预编译 C99/DAQP 原生内核（`fbik_kernel_win64.dll`）、轻量神经姿态先验权重（`pose_prior_v1.bin`，1.84 MB）与全部源码，零 PyTorch/ONNX 依赖 |
-| `blender-animation-workflow-skill-0.7.0.zip` | 配套 `blender-animation-workflow` 技能主文档与 7 份专项参考手册 |
+| `animation-0.8.0.zip` | Blender 5.3 Windows x64 离线扩展包，内置 C99/DAQP 原生内核、神经姿态先验权重与 Python 源码 |
+| `blender-animation-workflow-skill-0.8.0.zip` | `blender-animation-workflow` 技能与七份参考手册 |
 | `SHA256SUMS` | 发行包 SHA-256 校验清单 |
 
 ### 1. 安装插件
-1. 若之前装过旧版 `0.5.0` 或更早版本，建议先在偏好设置中停用并卸载旧版本，避免同名模块冲突。
-2. 打开 Blender 5.3.0，进入 **编辑 → 偏好设置 → 插件 / 扩展 → 从磁盘安装（Install from Disk）**，选择 `animation_curves_workflow_0.7.0_windows.zip` 安装并启用 **动画曲线工作台**。
-3. 选中角色骨架进入姿态模式，在三维视口按 `N` 打开 **A·动画** 侧栏即可使用全身联动摆姿、通用防滑踩实、日常姿态补间、曲线修正与事件卡点工作流。
+
+1. 若此前通过旧版插件 ZIP 安装过同名插件，先在偏好设置中停用并卸载旧版。
+2. 打开 Blender 5.3.0，在 **编辑 → 偏好设置** 的扩展菜单里选 **从磁盘安装（Install from Disk）**。选择 `animation-0.8.0.zip`，启用 **动画曲线工作台**。
+3. 选中角色骨架，在三维视口按 `N`，打开 **A·动画 → 姿态**。进入姿态模式可启动全身联动摆姿。使用 **五指摆姿与表面接触 → 选择握法并拾取道具** 摆手，用 **持物与换手** 编辑道具接触区间和烘焙动作。
 
 ### 2. 安装配套技能
-解压 `blender-animation-workflow-skill-0.7.0.zip`，将 `skills/blender-animation-workflow` 整个目录复制到你的 AI 代理技能目录（如 `~/.agents/skills/blender-animation-workflow` 或 `~/.codex/skills/blender-animation-workflow`），保留 `references/` 下的全部 7 份参考手册。
 
-## v0.7.0 核心能力
+解压 `blender-animation-workflow-skill-0.8.0.zip`，将 `skills/blender-animation-workflow` 目录复制到你的 AI 代理技能目录，例如 `~/.agents/skills/` 或 `~/.codex/skills/`。
 
-- **纯 C99 + MIT DAQP 全身差分 QP-IK 与轻量神经姿态先验**：
-  - 静态编译 `fbik_kernel_win64.dll`（并保留纯 NumPy 透明回退），在 2,333 骨 C94 生产角色上叠加神经先验交互求解 + 快速写回单帧仅约 **2.57 ms（~389 FPS）**。
-  - 内置 `weights/pose_prior_v1.bin`（1.84 MB 残差 MLP，基于商用无障碍的 CMU Mocap 与 CC-BY-4.0 100STYLE 离线训练，纯 C99 AVX2 推理），提供 0%–100% 实时先验强度调节；删除或关闭权重时自动退回纯数值解算。
-- **跨骨架自动适配与手指/面部零误伤**：
-  - 自动识别 C94 生产骨架（含三段叠加脊柱增益与中间膝盖骨处理）、Modular Human / Rigify、Auto-Rig Pro、CloudRig、Mixamo / BVH、VRM / MMD 及任意自定义 FK 骨架，并支持在侧栏手动指定角色骨骼映射与 T-pose 校准。
-  - 全流程保护手指、面部与校准骨不被触碰，自动检测并双向同步已开启的四肢 IK 目标骨与极向骨。
-- **三维视口双模式、原生快捷键与复杂曲面指尖贴面**：
-  - `M` 切换**人偶点击模式**（直接抓取角色表面反查主导权重骨）与**控制柄模式**；完整支持点选后使用 `G`（移动）、`GG`（沿骨轴滑移）、`R`（视图旋转）、`RR`（自由轨迹球）、`L`（注视）、`X/Y/Z` 与 `XX/YY/ZZ`（自动对齐当前全局/局部变换坐标系）、`Shift+X/Y/Z` 平面锁、`Shift` 精细微调、`Alt+X` 与 Blender 姿态模式 `rig.pose.use_mirror_x` 双向同步镜像、`A + Alt+G/R/S` 与侧栏一键全身复位、`F` 冻结、`Shift+F` 切脚底模式、`K` 插键与 `Ctrl+Z` 多步撤销。
-  - 提供 **全身平滑联动（`SMART`）**、**仅当前肢体（`LOCAL`）**、**全身深度先验（`FULLBODY`）** 三种联动范围：头/手自上而下自然带动胸腔、骨盆与踏地双腿，脚自下而上带动骨盆与重心；零位基准对齐原生本地 `LIMIT_ROTATION` 与膝肘防反屈限位，消除深蹲屈膝串轴与多步连续摆姿跳变；按住 `Ctrl`（或启用表面贴合）可通过 Blender 原生 C BVH 实现食指指尖精准防穿插贴合复杂三维曲面。
-- **通用三模式防滑踩实与日常姿态/表演工具**：
-  - 支持平脚（`FLAT`）、脚尖翻滚（`TOE_ROLL`）、脚跟枢轴（`HEEL_PIVOT`）三模式踩实与自动复踏，帧区间防滑滑移误差 ≤ 1 mm；侧栏集成中间过渡（Breakdown）、夸张推姿（Push）、柔化松弛（Relax）、左右镜像粘贴、本地姿态资产与运动轨迹开关。
-- **完整保留既有 5.3 生产管线**：
-  - 继续支持 `correction` 非破坏性 NLA 修正层、`slot` 指定槽位编辑、`transfer` / `rotate`、`graph` 曲线滤波、`pose` / `pose_asset`、简形 FK 角色与支撑诊断、双人/四人多事件音乐卡点、动作片段复用及 1080p 原生实体视口录屏。
-  - 公共 CLI（`blenderctl` `animation production`）新增 `op: "fullbody_pose"` 与 `op: "foot_plant"`，支持 `FK` / `AUTO_FK_IK` / `NLA_LAYER` 三种写回模式。
+## 核心能力
+
+- **全身摆姿与脚底支撑。** 纯 C99 内核静态链接 MIT DAQP，附 NumPy 回退。全身模型采用 0.7.1 的姿态先验权重。支持人偶和控制柄两种视口模式、肩胸与骨盆联动、平脚踩实、前掌支撑和脚跟支撑。
+- **五指与皮肤接触。** 支持圆柄包握、细柄勾握、拇食指捏取、点按、扶掌和薄边侧捏。手部求解用指节与实际蒙皮校准，可锁住个别手指，或在保持接触的同时调整指向。其他骨架可在侧栏校准指节。
+- **持物与换手。** 记录左右手相对道具的握姿和接触区间，按帧把主导者设为左手、右手或道具。支持检查整帧与半帧的双手蒙皮相交，烘焙后可在未启用插件的 Blender 中播放。
+- **姿态和曲线工具。** 支持中间过渡、夸张推姿、柔化松弛、姿态镜像、非线性动画修正层、曲线滤波、动作片段、事件与音乐卡点，以及实体视口录屏。工作流支持有项目命令行环境时通过 `blenderctl.ps1 animation production` 调用。[操作参考](skills/blender-animation-workflow/references/fullbody-pose.md)
 
 ## 仓库结构
 
 ```text
 animation_curves_workflow_addon/           Blender 5.3 插件完整源码
-  ├── fullbody_pose/                       v0.7.0 全身联动摆姿、神经先验、脚底接地、BVH 避障与 CLI 模块
+  ├── fullbody_pose/                       全身联动摆姿、脚底接地、五指接触和道具交接
   │   ├── _native/                         C99 求解内核源码、build_native.py、预编译 win64 DLL 与 MIT DAQP
   │   └── weights/pose_prior_v1.bin        1.84 MB 轻量残差 MLP 神经姿态先验权重
   ├── _ui_kit/                             统一侧栏布局、图标与 HUD 组件
@@ -56,9 +48,10 @@ THIRD_PARTY_NOTICES.md                     MIT DAQP 及 CMU Mocap / CC-BY-4.0 10
 
 ## 验证概况（Blender 5.3.0 Windows x64）
 
-- **四类骨架全量 CLI 与独立冷重开验收（10/10）**：覆盖 C94（2,333 骨 FK/IK/NLA，严格保护 1,138 根手指与面部骨）、标准 Rigify 混合 FK/IK 与平脚/脚尖翻滚防滑踩实（最大滑移 `≤ 0.10 mm`）、Mixamo/BVH、CesiumMan 通用 FK 脚跟枢轴踩实，以及 0.5.0 既有修正层零回归。
-- **神经姿态先验 A/B 对照与性能基准（7/7）**：在 C94 / Rigify / Mixamo / CesiumMan 上验证开启先验后的自然联动响应、独立冷重开一致性，以及 C94 实测 `2.57 ms/帧`。
-- **交互稳定性与复杂曲面贴面验证**：通过 15 轮小腿/骨盆/手/头混合连续压力测试（`0 mm` 原地回归误差 `0.00 mm`，`小腿FK` Z 轴偏差 `0.00°`，膝盖零反屈）、10 点多步稳定性、头/手/脚上下联动与复杂曲面指尖贴面、本地坐标系旋转与原生 `A + Alt+G/R/S` 复位、以及离线 ZIP 独立隔离安装冷启动验证。
+- 平板、球面、斜板和板边样例松开鼠标后的指腹离点为 0.10–1.93 毫米。全身摆姿拖动的第一笔预览在三个板面仍可偏离 28–35 毫米，松手后实测才贴近目标。
+- 在两套已校准角色上测试 39 毫米圆柄，四只手距指定接触点最远 1.11 毫米。16 毫米细柄的一个左手样例为 2.07 毫米。**5 毫米薄片侧捏只提供自动初姿，近景需要手调。** 实测皮肤穿入 2.31–2.49 毫米。
+- 两段圆筒换手样例各检查 167 个整帧和半帧，均未发现手与手或手与桌面相交。三次切换主导者时道具连续。手对道具仍有局部间隙与穿入，近景也要观察腕部和逐指发力。
+- 在本次两套角色的五指点按样例中，完整蒙皮刷新约 87–128 和 149–208 毫秒。一个细柄样例松手精算约 1.31 秒。安装包已在独立 Blender 配置中验证启用与运行，交接工程另起进程复查了烘焙播放结果。
 
 ## 许可与声明
 

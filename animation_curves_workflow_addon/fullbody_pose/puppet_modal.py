@@ -12,6 +12,7 @@ Supports BOTH direct AutoPose click-drag AND native Blender Select -> Hotkey wor
       * L  : Look-At gaze/aim target
       * X / Y / Z       : World axis lock  |  XX / YY / ZZ : Local bone axis lock
       * Shift + X/Y/Z   : Plane lock (World -> Local -> Off)
+      * Shift + Z idle  : Release the selected position or look-at target
       * Hold Shift      : 0.22x fine precision control during transform
       * Alt+X           : Toggle X-Mirror symmetry (synced 1:1 with Blender rig.pose.use_mirror_x!)
       * Alt+R / Alt+G   : Reset selected bone rotation / hips translation (with Ctrl+Z undo)
@@ -20,8 +21,10 @@ Supports BOTH direct AutoPose click-drag AND native Blender Select -> Hotkey wor
 """
 from __future__ import annotations
 
+import json
 import math
 import time
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import bpy
@@ -30,6 +33,7 @@ from mathutils import Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 import numpy as np
 
+from ..contract import WorkflowError
 from . import fast_writeback as fw
 from . import foot_contact as fc
 from . import neural_prior as npr
@@ -37,12 +41,134 @@ from . import overlay_gpu
 from . import qp_solver as qp
 from . import rig_adapter as ra
 from . import self_collision as sc
+from . import skin_contact
 from .rig_adapter import ROLE_LABELS_ZH, RigMapping, build_articulated_model, detect_mapping, extract_solver_state
 
 _PICKER_TOPO_CACHE: Dict[
     Tuple[str, int, int, int],
     Tuple[List[Optional[str]], np.ndarray, Dict[str, np.ndarray]],
 ] = {}
+
+_Point = Tuple[float, float, float]
+_CurveAddress = Tuple[str, int]
+_KeyState = Tuple
+_KEY_ATTRIBUTES = (
+    "interpolation", "easing", "type", "back", "amplitude", "period",
+    "handle_left_type", "handle_right_type", "select_control_point",
+    "select_left_handle", "select_right_handle",
+)
+_TARGETS_PROPERTY = "_acw_pose_targets_v1"
+
+
+@dataclass(frozen=True)
+class _PositionTarget:
+    point: _Point
+    offset: _Point
+
+
+@dataclass
+class _FrameTargets:
+    positions: Dict[str, _PositionTarget]
+    lookat: Dict[str, _Point]
+    fixed: Dict[str, _Point]
+
+    def copy(self) -> _FrameTargets:
+        return _FrameTargets(self.positions.copy(), self.lookat.copy(), self.fixed.copy())
+
+    def __bool__(self) -> bool:
+        return bool(self.positions or self.lookat or self.fixed)
+
+
+def _world_point(value) -> _Point:
+    if not isinstance(value, list) or len(value) != 3 or not all(
+        isinstance(v, (int, float)) and math.isfinite(v) for v in value
+    ):
+        raise ValueError("Invalid pose point")
+    return tuple(float(v) for v in value)
+
+
+def _decode_frame_targets(raw: Optional[str], bindings: Dict[str, str]) -> Dict[Tuple[int, float], _FrameTargets]:
+    if raw is None:
+        return {}
+    record = json.loads(raw)
+    if not isinstance(record, dict) or record.get("version") != 1:
+        raise ValueError("Unsupported pose target format")
+    valid_roles = {role for role, bn in record["bindings"].items() if bindings.get(role) == bn}
+    frames = {}
+    for entry in record["frames"]:
+        frame, subframe = entry["frame"]
+        if not isinstance(frame, int) or not isinstance(subframe, (int, float)) or not 0.0 <= subframe < 1.0:
+            raise ValueError("Invalid pose keyframe")
+        targets = _FrameTargets(
+            {role: _PositionTarget(_world_point(v["point"]), _world_point(v["offset"]))
+             for role, v in entry["positions"].items() if role in valid_roles},
+            {role: _world_point(v) for role, v in entry["lookat"].items() if role in valid_roles},
+            {role: _world_point(v) for role, v in entry["fixed"].items() if role in valid_roles},
+        )
+        if targets:
+            frames[(frame, float(subframe))] = targets
+    return frames
+
+
+def _encode_frame_targets(frames: Dict[Tuple[int, float], _FrameTargets], bindings: Dict[str, str]) -> str:
+    return json.dumps({
+        "version": 1,
+        "bindings": bindings,
+        "frames": [{
+            "frame": frame,
+            "positions": {role: {"point": target.point, "offset": target.offset}
+                          for role, target in targets.positions.items()},
+            "lookat": targets.lookat,
+            "fixed": targets.fixed,
+        } for frame, targets in sorted(frames.items())],
+    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+@dataclass
+class _ActionKeyEdit:
+    previous_action: Optional[bpy.types.Action]
+    previous_slot: str
+    written_action: bpy.types.Action
+    written_slot: str
+    frame: float
+    before: Dict[_CurveAddress, Optional[_KeyState]]
+    after: Dict[_CurveAddress, Optional[_KeyState]]
+
+
+@dataclass
+class _PoseUndo:
+    bones: Dict[str, dict]
+    scales: Dict[str, _Point]
+    targets: _FrameTargets
+    locked: Set[str]
+    foot_points: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]
+    foot_modes: Dict[str, str]
+    auto_unlocked_feet: Dict[str, str]
+    action_edit: Optional[_ActionKeyEdit] = None
+
+
+def _active_key_bag(action, slot):
+    if action is not None and slot is not None and action.layers and action.layers[0].strips:
+        strip = action.layers[0].strips[0]
+        if strip.type == "KEYFRAME":
+            return strip.channelbag(slot)
+    return None
+
+
+def _key_at_frame(curve, frame):
+    return next((key for key in curve.keyframe_points if abs(float(key.co.x) - frame) <= 1e-5), None)
+
+
+def _key_states(bag, frame, addresses) -> Dict[_CurveAddress, Optional[_KeyState]]:
+    states = {}
+    for path, index in addresses:
+        curve = bag.fcurves.find(path, index=index) if bag is not None else None
+        key = _key_at_frame(curve, frame) if curve is not None else None
+        states[(path, index)] = None if curve is None else () if key is None else (
+            tuple(key.co), tuple(key.handle_left), tuple(key.handle_right),
+            *(getattr(key, name) for name in _KEY_ATTRIBUTES),
+        )
+    return states
 
 
 def _mirror_role(role: Optional[str]) -> Optional[str]:
@@ -252,6 +378,17 @@ def is_session_active() -> bool:
     return _ACTIVE_SESSION is not None
 
 
+def reset_active_session(context, rig) -> bool:
+    session = _ACTIVE_SESSION
+    if session is None or session.rig != rig:
+        return False
+    session._sync_frame(context)
+    if session.dragging:
+        session._cancel_transform(context)
+    session._reset_selected_transform(context, "ALL", all_bones=True)
+    return True
+
+
 def request_stop_session() -> None:
     global _REQUEST_STOP
     if _ACTIVE_SESSION is not None:
@@ -328,27 +465,21 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         return area, win_reg, rv3d, in_win, lx, ly
 
     def _pose_signature(self) -> Tuple[float, ...]:
-        sig: List[float] = []
+        sig: List[float] = [round(cell, 4) for row in self.rig.matrix_world for cell in row]
         p_bones = self.rig.pose.bones
         for bn in self.mapping.role_to_bone.values():
             pb = p_bones.get(bn)
             if pb is None:
                 continue
-            l = pb.location
-            sig.append(round(l[0], 4))
-            sig.append(round(l[1], 4))
-            sig.append(round(l[2], 4))
+            sig.extend(round(v, 4) for v in pb.location)
+            sig.extend(round(v, 4) for v in pb.scale)
             if pb.rotation_mode == "QUATERNION":
-                q = pb.rotation_quaternion
-                sig.append(round(q[0], 4))
-                sig.append(round(q[1], 4))
-                sig.append(round(q[2], 4))
-                sig.append(round(q[3], 4))
+                orientation = pb.rotation_quaternion
+            elif pb.rotation_mode == "AXIS_ANGLE":
+                orientation = pb.rotation_axis_angle
             else:
-                e = pb.rotation_euler
-                sig.append(round(e[0], 4))
-                sig.append(round(e[1], 4))
-                sig.append(round(e[2], 4))
+                orientation = pb.rotation_euler
+            sig.extend(round(v, 4) for v in orientation)
         return tuple(sig)
 
     def _reanchor_from_evaluated_rig(self, *, init_anchors: bool = False, update_view_layer: bool = True) -> None:
@@ -423,12 +554,6 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
     def _finish_session(self, context, *, report_msg: str = "已结束全身联动摆姿会话") -> None:
         global _ACTIVE_SESSION, _REQUEST_STOP
         self._stop_drag_timer(context)
-        try:
-            if self.rig is not None and self.rig.name in bpy.data.objects:
-                if getattr(self.props, "fbp_auto_key", False):
-                    self._commit_keys(context)
-        except Exception:
-            pass
         if _ACTIVE_SESSION is self:
             _ACTIVE_SESSION = None
         _REQUEST_STOP = False
@@ -436,6 +561,71 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         _tag_redraw_all_view3d_regions()
         if report_msg:
             self.report({"INFO"}, report_msg)
+
+    def _capture_undo(self) -> _PoseUndo:
+        return _PoseUndo(
+            fw.snapshot_bones(self.rig, self.all_bones),
+            {bn: tuple(self.rig.pose.bones[bn].scale) for bn in self.all_bones if bn in self.rig.pose.bones},
+            self._targets.copy(), self.locked_roles.copy(),
+            self.foot_ref_pts.copy(),
+            {side: getattr(self.props, f"fbp_foot_mode_{side.lower()}", "NONE") for side in self.anchors},
+            self._auto_unlocked_feet.copy(),
+        )
+
+    def _remember_undo(self, snapshot: _PoseUndo) -> None:
+        self.undo_stack.append(snapshot)
+        if len(self.undo_stack) > 30:
+            self.undo_stack.pop(0)
+
+    def _refresh_picker(self) -> None:
+        self._picker_dirty = self.ui_mode != "PUPPET"
+        if not self._picker_dirty:
+            self.picker.refresh()
+
+    def _persist_targets(self) -> None:
+        if self._targets:
+            self._frame_targets[self._frame] = self._targets
+        else:
+            self._frame_targets.pop(self._frame, None)
+        if not self._target_storage_ok:
+            return
+        if self.rig.get(_TARGETS_PROPERTY) != self._stored_targets:
+            self._target_storage_ok = False
+            self.report({"WARNING"}, "骨架上的摆姿约束已被其他操作修改，本会话改动留在视口内")
+            return
+        raw = _encode_frame_targets(self._frame_targets, self.mapping.role_to_bone) if self._frame_targets else None
+        if raw == self._stored_targets:
+            return
+        try:
+            if raw is None:
+                del self.rig[_TARGETS_PROPERTY]
+            else:
+                self.rig[_TARGETS_PROPERTY] = raw
+        except (RuntimeError, TypeError):
+            self._target_storage_ok = False
+            self.report({"WARNING"}, "骨架无法保存摆姿约束，本会话改动留在视口内")
+            return
+        self._stored_targets = raw
+
+    def _sync_frame(self, context) -> bool:
+        frame = (context.scene.frame_current, context.scene.frame_subframe)
+        if frame == self._frame:
+            return False
+        if self.dragging:
+            # Reset the preview on unkeyed channels, then evaluate the newly
+            # selected frame so its animation supplies all keyed channels.
+            self._cancel_transform(context, redraw=False)
+            context.scene.frame_set(frame[0], subframe=frame[1])
+        self._frame = frame
+        self._targets = self._frame_targets.get(frame, _FrameTargets({}, {}, {}))
+        self.undo_stack.clear()
+        self._nla_undo_boundary = False
+        self._restore_automatic_foot_modes()
+        self._reanchor_from_evaluated_rig(update_view_layer=True)
+        self.initial_snapshot = fw.snapshot_bones(self.rig, self.all_bones)
+        self._sync_foot_refs_from_current_pose()
+        self._refresh_picker()
+        return True
 
     def invoke(self, context, event):
         global _ACTIVE_SESSION, _REQUEST_STOP
@@ -450,6 +640,8 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self._target_area = context.area
         self._drag_timer = None
         self.anchors = {}
+        self._skin_surfaces = {}
+        self._skin_pose = None
         self.floor_pts = []
         self._anchored_sig = ()
 
@@ -464,7 +656,18 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
 
         self.all_bones = ra.collect_resettable_body_bones(self.rig, self.mapping)
         self.initial_snapshot = fw.snapshot_bones(self.rig, self.all_bones)
-        self.undo_stack: List[Dict[str, dict]] = []
+        self.undo_stack: List[_PoseUndo] = []
+        self._nla_undo_boundary = False
+        self._frame = (context.scene.frame_current, context.scene.frame_subframe)
+        self._stored_targets = self.rig.get(_TARGETS_PROPERTY)
+        self._target_storage_ok = True
+        try:
+            self._frame_targets = _decode_frame_targets(self._stored_targets, self.mapping.role_to_bone)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            self._frame_targets = {}
+            self._target_storage_ok = False
+            self.report({"WARNING"}, "骨架上的摆姿约束无法读取，本会话改动留在视口内")
+        self._targets = self._frame_targets.get(self._frame, _FrameTargets({}, {}, {}))
 
         # Session state synced live with Blender Pose Mode rig.pose.use_mirror_x!
         self.ui_mode = getattr(self.props, "fbp_interaction_mode", "PUPPET")
@@ -495,6 +698,8 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
 
         # Immutable per-stroke baseline
         self.drag_start_bones_snap: Optional[Dict[str, dict]] = None
+        self._drag_undo_state: Optional[_PoseUndo] = None
+        self._drag_overrides: List[Tuple] = []
         self.drag_start_rpos: Optional[np.ndarray] = None
         self.drag_start_rquat: Optional[np.ndarray] = None
         self.drag_start_q: Optional[np.ndarray] = None
@@ -528,9 +733,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.last_ms = 0.0
         self._last_ui_sig = ()
 
-        self.frozen_roles: Set[str] = set()
         self.locked_roles: Set[str] = set()
-        self.lookat_targets: Dict[str, np.ndarray] = {}
         self._auto_unlocked_feet: Dict[str, str] = {}
 
         self.floor_z = float(getattr(self.props, "fbp_floor_z", 0.0))
@@ -550,17 +753,22 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.report({"INFO"}, f"已进入全身联动摆姿（{self.mapping.preset}，点选后可用 G/GG/R/RR/L，或左键直接拖动）")
         return {"RUNNING_MODAL"}
 
-    def _sync_foot_refs_from_current_pose(self) -> None:
+    def _restore_automatic_foot_modes(self) -> None:
+        for side, previous_mode in self._auto_unlocked_feet.items():
+            name = f"fbp_foot_mode_{side.lower()}"
+            if getattr(self.props, name) == "NONE":
+                setattr(self.props, name, previous_mode)
+        self._auto_unlocked_feet.clear()
+
+    def _sync_foot_refs_from_current_pose(self, sides: Optional[Set[str]] = None) -> None:
         """Re-sync foot_ref_pts to the live evaluated foot positions, auto-unlock lifted feet,
         and auto-re-ground feet placed back onto the floor.
         """
         if not getattr(self, "anchors", None):
             return
-        auto_map = getattr(self, "_auto_unlocked_feet", None)
-        if auto_map is None:
-            self._auto_unlocked_feet = {}
-            auto_map = self._auto_unlocked_feet
         for side, anc in self.anchors.items():
+            if sides is not None and side not in sides:
+                continue
             h_new, b_new, t_new = fc.anchor_world_points(anc, self.w_pos, self.w_quat)
             self.foot_ref_pts[side] = (h_new, b_new, t_new)
             prop_name = f"fbp_foot_mode_{side.lower()}"
@@ -568,10 +776,10 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             min_z = min(float(h_new[2]), float(b_new[2]))
             if min_z > self.floor_z + 0.035:
                 if cur_mode != "NONE":
-                    auto_map[side] = cur_mode
+                    self._auto_unlocked_feet[side] = cur_mode
                     setattr(self.props, prop_name, "NONE")
-            elif min_z <= self.floor_z + 0.025 and cur_mode == "NONE" and side in auto_map:
-                setattr(self.props, prop_name, auto_map.pop(side))
+            elif min_z <= self.floor_z + 0.025 and cur_mode == "NONE" and side in self._auto_unlocked_feet:
+                setattr(self.props, prop_name, self._auto_unlocked_feet.pop(side))
 
     def _compute_current_com(self, wpos: np.ndarray, wrot: np.ndarray) -> np.ndarray:
         """Compute current whole-body Center of Mass world position matching fbik_kernel.c."""
@@ -592,11 +800,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         if not self.dragging and self._pose_signature() != self._anchored_sig:
             self._reanchor_from_evaluated_rig(update_view_layer=True)
             self._sync_foot_refs_from_current_pose()
-            if self.ui_mode == "PUPPET":
-                self.picker.refresh()
-                self._picker_dirty = False
-            else:
-                self._picker_dirty = True
+            self._refresh_picker()
             pose_changed = True
         new_mode = getattr(self.props, "fbp_interaction_mode", "PUPPET")
         if new_mode == "PUPPET" and self._picker_dirty and not self.dragging:
@@ -613,6 +817,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             getattr(self.props, "fbp_foot_mode_l", "FLAT"),
             getattr(self.props, "fbp_foot_mode_r", "FLAT"),
             round(float(getattr(self.props, "fbp_prior_strength", 0.0)), 3),
+            getattr(self.props, "fbp_link_scope", "SMART"),
             bool(getattr(self.props, "fbp_show_capsules", False)),
             bool(getattr(self.props, "fbp_com_balance", True)),
             round(self.floor_z, 4),
@@ -709,26 +914,16 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         """Raycast onto any visible non-character scene mesh (complex props, tables, sculptures, ledges)."""
         ro = view3d_utils.region_2d_to_origin_3d(win_reg, rv3d, (lx, ly))
         rd = view3d_utils.region_2d_to_vector_3d(win_reg, rv3d, (lx, ly)).normalized()
-        char_meshes = {entry[0].name for entry in self.picker.entries} if getattr(self, "picker", None) else set()
-        dg = context.evaluated_depsgraph_get()
         best_dist = 1e9
         best_hit: Optional[Tuple[Vector, Vector, str]] = None
-        for obj in context.view_layer.objects:
-            if obj.type != "MESH" or obj.name in char_meshes or not obj.visible_get():
-                continue
-            obj_eval = obj.evaluated_get(dg)
-            M = obj_eval.matrix_world
-            try:
-                M_inv = M.inverted()
-            except ValueError:
-                continue
+        for name, (tree, M, M_inv) in self._stroke_surfaces.items():
             ro_loc = M_inv @ ro
             rd_loc = (M_inv.to_3x3() @ rd)
             if rd_loc.length < 1e-8:
                 continue
             rd_loc.normalize()
-            ok, loc_l, nrm_l, _face = obj_eval.ray_cast(ro_loc, rd_loc)
-            if not ok:
+            loc_l, nrm_l, _face, _distance = tree.ray_cast(ro_loc, rd_loc)
+            if loc_l is None:
                 continue
             hit_w = M @ loc_l
             dist = (hit_w - ro).length
@@ -737,7 +932,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 if nrm_w.dot(rd) > 0.0:
                     nrm_w = -nrm_w
                 best_dist = dist
-                best_hit = (hit_w, nrm_w, obj.name)
+                best_hit = (hit_w, nrm_w, name)
         return best_hit
 
     def _build_scene_obstacle_tasks(
@@ -748,24 +943,10 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         wrot_cur: np.ndarray,
         skip_roles: Set[str],
     ) -> List[qp.SpatialTask]:
-        """Real-mesh BVH obstacle avoidance against complex scene props during surface-touch posing.
-
-        Uses Blender's native C BVH closest_point_on_mesh on the target prop (zero primitive proxies)
-        to keep head, chest, hips, upper arm, forearm, wrist, and legs cleanly outside complex curved
-        geometry while the fingertip stays locked to the exact touch point.
-        """
-        if not obstacle_obj_name or obstacle_obj_name not in bpy.data.objects:
+        """Query the same evaluated surface used by the stroke's picking ray."""
+        if obstacle_obj_name not in self._stroke_surfaces:
             return []
-        obj = bpy.data.objects[obstacle_obj_name]
-        if obj.type != "MESH":
-            return []
-        dg = context.evaluated_depsgraph_get()
-        obj_eval = obj.evaluated_get(dg)
-        M = obj_eval.matrix_world
-        try:
-            M_inv = M.inverted()
-        except ValueError:
-            return []
+        tree, M, M_inv = self._stroke_surfaces[obstacle_obj_name]
         N_mat = M_inv.to_3x3().transposed()
         idx = self.model.bone_index
         h_scale = max(0.55, self.mapping.height_m / 1.65)
@@ -806,8 +987,8 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 loc_off = wrot_cur[bi].T @ (p_w_arr - wpos_cur[bi])
 
             p_v = Vector((float(p_w_arr[0]), float(p_w_arr[1]), float(p_w_arr[2])))
-            ok, loc_l, nrm_l, _ = obj_eval.closest_point_on_mesh(M_inv @ p_v)
-            if not ok:
+            loc_l, nrm_l, _, _ = tree.find_nearest(M_inv @ p_v)
+            if loc_l is None:
                 continue
             q_w = M @ loc_l
             n_w = (N_mat @ nrm_l).normalized()
@@ -852,6 +1033,20 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         return best_role, best_pos
 
     def _pick_at_canvas(self, win_reg, rv3d, lx: float, ly: float) -> Tuple[Optional[str], Optional[Vector]]:
+        closest = 12.0
+        picked = None
+        for role, target in self._targets.positions.items():
+            if role in self.locked_roles or role not in self.model.bone_index:
+                continue
+            pixel = view3d_utils.location_3d_to_region_2d(win_reg, rv3d, Vector(target.point))
+            if pixel is not None:
+                distance = math.hypot(lx - pixel.x, ly - pixel.y)
+                if distance < closest:
+                    bi = self.model.bone_index[role]
+                    picked = role, Vector(self.w_pos[bi] + self.w_rot[bi] @ np.asarray(target.offset))
+                    closest = distance
+        if picked is not None:
+            return picked
         if self.ui_mode == "HANDLES":
             return self._pick_handle_2d(win_reg, rv3d, lx, ly, max_px=36.0)
         if self.picker.entries:
@@ -954,14 +1149,11 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         if role not in self.model.bone_index or role in self.locked_roles:
             return False
 
-        snap = fw.snapshot_bones(self.rig, self.all_bones)
-        self.undo_stack.append(snap)
-        if len(self.undo_stack) > 30:
-            self.undo_stack.pop(0)
-        self.drag_start_bones_snap = snap
-
         if self._pose_signature() != self._anchored_sig:
             self._reanchor_from_evaluated_rig(update_view_layer=True)
+        self._drag_undo_state = self._capture_undo()
+        self.drag_start_bones_snap = self._drag_undo_state.bones
+        self._drag_overrides = []
 
         self.drag_start_rpos = self.rpos.copy()
         self.drag_start_rquat = self.rquat.copy()
@@ -971,6 +1163,20 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.drag_start_wquat = self.w_quat.copy()
         # Capture exact evaluated control-bone local rotation frames so LOCAL X/Y/Z matches Blender's Local gizmo 1:1
         dg_now = bpy.context.evaluated_depsgraph_get()
+        # Sample the posed scene once per stroke so the ray cast need not
+        # evaluate the character again after each preview write.
+        self._stroke_surfaces = {}
+        if mode == "POS" and role in ("hand.L", "hand.R", "foot.L", "foot.R"):
+            excluded = {entry[0].name for entry in self.picker.entries}
+            for obj in context.visible_objects:
+                if obj.type != "MESH" or obj.name in excluded:
+                    continue
+                matrix = obj.evaluated_get(dg_now).matrix_world.copy()
+                try:
+                    inverse = matrix.inverted()
+                except ValueError:
+                    continue
+                self._stroke_surfaces[obj.name] = (BVHTree.FromObject(obj, dg_now), matrix, inverse)
         re_now = self.rig.evaluated_get(dg_now)
         W_now = re_now.matrix_world
         self.drag_start_ctrl_wrot = {}
@@ -983,6 +1189,18 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             r_h: self._detect_fingertip_local_offset(r_h, re_now, W_now)
             for r_h in ("hand.L", "hand.R") if r_h in self.model.bone_index
         }
+        self._skin_pose = None
+        if role.startswith("hand."):
+            if role not in self._skin_surfaces:
+                self._skin_surfaces[role] = skin_contact.find_hand_surface(
+                    (entry[0] for entry in self.picker.entries), role[-1], dg_now,
+                )
+            surface = self._skin_surfaces[role]
+            if surface is not None:
+                points = surface.points(dg_now)
+                if points is not None:
+                    bi = self.model.bone_index[role]
+                    self._skin_pose = skin_contact.PointingPose(surface, points, self.w_pos[bi], self.w_rot[bi])
         self.surface_snap_hit = None
         self._last_surface_touch = None
 
@@ -998,7 +1216,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.transform_mode = mode
         self.axis_lock_axis = ""
         self.axis_lock_space = ""
-        self._stroke_moved = (trigger == "KEYBOARD")
+        self._stroke_moved = False
         self._pending_mouse = None
         self._last_solve_t = 0.0
 
@@ -1011,7 +1229,10 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.pos_accum_delta = Vector((0.0, 0.0, 0.0))
 
         # Puppet surface offset ONLY on direct mouse-drag POS (keyboard G/GG/R/RR pivots cleanly on joint)
-        if trigger == "MOUSE" and self.ui_mode == "PUPPET" and hit_pt is not None and role != "hips" and mode == "POS":
+        if (
+            trigger == "MOUSE" and hit_pt is not None and role != "hips" and mode == "POS"
+            and (self.ui_mode == "PUPPET" or role in self._targets.positions)
+        ):
             w_off = hit_pt - self.drag_start_joint_pos
             max_off = 0.10 if (role.startswith("hand.") or role.startswith("foot.") or role in ("neck", "toe.L", "toe.R")) else 0.22
             if w_off.length > max_off:
@@ -1081,16 +1302,21 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.drag_start_mouse = (lx, ly)
         self.drag_prev_mouse = (lx, ly)
         self._pending_mouse = None
-        # Restore baseline visually immediately when switching mode until mouse moves again
+        self._drag_overrides = []
+        self._last_surface_touch = None
+        self._stroke_moved = False
         if self.drag_start_bones_snap is not None:
-            fw.restore_bones(self.rig, self.drag_start_bones_snap)
-            self.rpos = self.drag_start_rpos.copy()
-            self.rquat = self.drag_start_rquat.copy()
-            self.q = self.drag_start_q.copy()
-            self.w_pos = self.drag_start_wpos.copy()
-            self.w_rot = self.drag_start_wrot.copy()
-            self.w_quat = self.drag_start_wquat.copy()
+            self._restore_stroke_pose()
         self._push_overlay(context, mouse_2d=(lx, ly))
+
+    def _restore_stroke_pose(self) -> None:
+        fw.restore_bones(self.rig, self.drag_start_bones_snap)
+        self.rpos = self.drag_start_rpos.copy()
+        self.rquat = self.drag_start_rquat.copy()
+        self.q = self.drag_start_q.copy()
+        self.w_pos = self.drag_start_wpos.copy()
+        self.w_rot = self.drag_start_wrot.copy()
+        self.w_quat = self.drag_start_wquat.copy()
 
     def _confirm_transform(self, context, win_reg, rv3d) -> None:
         """Confirm and commit active mouse-drag or keyboard-modal transform cleanly."""
@@ -1102,15 +1328,21 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             self._solve_drag_at_mouse(context, win_reg, rv3d, plx, ply, pshift, pctrl)
         self._stop_drag_timer(context)
 
-        released_roles = [r for r in (self.active_role, self.mirror_active_role) if r]
-        did_move = self._stroke_moved
+        overrides = self._drag_overrides
+        did_move = self._stroke_moved and bool(overrides)
+        released_feet = {
+            side for side in self.anchors
+            if self._foot_released_by_overrides(side, overrides, self.drag_start_wpos, self.drag_start_wrot)
+        } if did_move else set()
         last_touch = getattr(self, "_last_surface_touch", None)
         self._last_surface_touch = None
 
         # Closed-loop outer Newton refinement for SURFACE_TOUCH: eliminates 100% of spline-IK / stretch-bone
         # kinematic mismatch AND iteratively clears complex scene-mesh obstacles via native C BVH so
         # chest, head, and forearm wrap cleanly around the sculpture while the fingertip stays locked!
-        if did_move and last_touch is not None:
+        if did_move and last_touch is not None and self._skin_pose is not None:
+            self._polish_skin_contact(context, overrides, last_touch, released_feet)
+        elif did_move and last_touch is not None:
             t_role, t_pos, t_nrm, t_obs_name = last_touch
             for _cl in range(5):
                 self._reanchor_from_evaluated_rig(update_view_layer=True)
@@ -1140,6 +1372,9 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                     q0=self.q.copy(), wpos0=self.w_pos.copy(), wrot0=self.w_rot.copy(),
                     max_iters=20, exact=(_cl >= 3),
                 )
+        elif did_move and all(override[1] == "POS" for override in overrides):
+            if getattr(self.props, "fbp_link_scope", "SMART") != "LOCAL":
+                self._polish_position_targets(overrides, released_feet)
 
         self.dragging = False
         self.transform_trigger = ""
@@ -1150,35 +1385,45 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.axis_lock_space = ""
         self.drag_local_offset = (0.0, 0.0, 0.0)
         self.drag_mirror_local_offset = (0.0, 0.0, 0.0)
+        snapshot = self._drag_undo_state
+        self._drag_undo_state = None
+        self._drag_overrides = []
 
         if not did_move:
-            if self.undo_stack:
-                self.undo_stack.pop()
             self._push_overlay(context)
             return
 
+        if snapshot is not None:
+            self._remember_undo(snapshot)
         self._reanchor_from_evaluated_rig(update_view_layer=True)
-        self._sync_foot_refs_from_current_pose()
-
-        if self.ui_mode == "PUPPET":
-            self.picker.refresh()
-            self._picker_dirty = False
-        else:
-            self._picker_dirty = True
+        self._sync_foot_refs_from_current_pose(released_feet)
+        for role, kind, point, _, offset, *_ in overrides:
+            if kind == "LOOKAT":
+                self._targets.lookat[role] = tuple(float(v) for v in point)
+            elif kind in ("POS", "SURFACE_TOUCH"):
+                bi = self.model.bone_index[role]
+                # Keep the point the evaluated rig actually reached, even when the
+                # requested cursor position was outside its range of motion.
+                attained = self.w_pos[bi] + self.w_rot[bi] @ np.asarray(offset, dtype=np.float64)
+                self._targets.positions[role] = _PositionTarget(tuple(float(v) for v in attained), offset)
+        if any(override[1] != "ROT" for override in overrides):
+            self._persist_targets()
+        self._refresh_picker()
 
         if getattr(self.props, "fbp_auto_key", False):
-            self._commit_keys(context)
+            self._commit_keys(context, undo=snapshot)
         self._push_overlay(context)
 
-    def _cancel_transform(self, context) -> None:
+    def _cancel_transform(self, context, *, redraw: bool = True) -> None:
         """Cancel active transform and restore exact pre-stroke pose."""
         self._stop_drag_timer(context)
         self._pending_mouse = None
         if self.drag_start_bones_snap is not None:
-            fw.restore_bones(self.rig, self.drag_start_bones_snap)
+            self._restore_stroke_pose()
             self._reanchor_from_evaluated_rig(update_view_layer=True)
-        if self.undo_stack:
-            self.undo_stack.pop()
+        self._drag_undo_state = None
+        self._drag_overrides = []
+        self._last_surface_touch = None
         self.dragging = False
         self.transform_trigger = ""
         self._stroke_moved = False
@@ -1186,7 +1431,8 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.mirror_active_role = None
         self.axis_lock_axis = ""
         self.axis_lock_space = ""
-        self._push_overlay(context)
+        if redraw:
+            self._push_overlay(context)
 
     def _preferred_transform_space(self, context) -> str:
         """Read Blender's active 3D Viewport Transform Orientation (Global vs Local)."""
@@ -1226,6 +1472,112 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         n = self._axis_unit_vector(excl, self.axis_lock_space)
         return delta - n * delta.dot(n)
 
+    def _foot_released_by_overrides(self, side, overrides, wpos, wrot) -> bool:
+        for override in overrides:
+            role, kind, point = override[:3]
+            if role not in self.model.bone_index:
+                continue
+            if role in (f"foot.{side}", f"toe.{side}") and kind != "LOOKAT":
+                return True
+            if role in (f"shin.{side}", f"thigh.{side}") and kind in ("POS", "SURFACE_TOUCH"):
+                bi = self.model.bone_index[role]
+                offset = override[4] if len(override) >= 5 else (0.0, 0.0, 0.0)
+                start = wpos[bi] + wrot[bi] @ np.asarray(offset, dtype=np.float64)
+                if float(point[2] - start[2]) > 0.08:
+                    return True
+        return False
+
+    def _forward_local(self, role: str) -> _Point:
+        bone = self.rig.data.bones[self.mapping.role_to_bone[role]]
+        rest = (self.rig.matrix_world @ bone.matrix_local).to_3x3().normalized()
+        return tuple(rest.transposed() @ Vector(self.mapping.front_axis_world))
+
+    def _pose_target_errors(self, overrides, released_feet) -> Tuple[float, float]:
+        index = self.model.bone_index
+        moved = {override[0] for override in overrides}
+        held = [
+            (index[role], target.offset, target.point)
+            for role, target in self._targets.positions.items() if role not in moved and role in index
+        ]
+        held.extend((index[role], (0, 0, 0), point)
+                    for role, point in self._targets.fixed.items() if role not in moved and role in index)
+        for side, anchor in self.anchors.items():
+            mode = getattr(self.props, f"fbp_foot_mode_{side.lower()}", "NONE")
+            if mode != "NONE" and side not in released_feet and side in self.foot_ref_pts:
+                heel, ball, toe = self.foot_ref_pts[side]
+                held.extend((task.bone_idx, task.local_offset, task.target_pos) for task in fc.build_foot_contact_tasks(
+                    anchor, mode, heel, ball, toe, self.floor_z, preserve_z=True,
+                ))
+
+        def error(bi, offset, point):
+            return float(np.linalg.norm(self.w_pos[bi] + self.w_rot[bi] @ np.asarray(offset) - point))
+
+        return (
+            max((error(bi, off, point) for bi, off, point in held), default=0.0),
+            max(error(index[role], off, point) for role, _, point, _, off, *_ in overrides),
+        )
+
+    def _polish_position_targets(self, overrides, released_feet) -> None:
+        self._reanchor_from_evaluated_rig(update_view_layer=True)
+        current = self._pose_target_errors(overrides, released_feet)
+        for _ in range(2):
+            if max(current) < 0.002:
+                return
+            before = fw.snapshot_bones(self.rig, self.all_bones)
+            report = self._solve_from_baseline(
+                overrides, rpos0=self.rpos.copy(), rquat0=self.rquat.copy(), q0=self.q.copy(),
+                wpos0=self.w_pos.copy(), wrot0=self.w_rot.copy(), max_iters=16,
+                exact=True, refine=True, released_feet=released_feet,
+            )
+            self._reanchor_from_evaluated_rig(update_view_layer=True)
+            candidate = self._pose_target_errors(overrides, released_feet)
+            if not report.ok or max(candidate) > max(current) - 0.0001 or candidate[0] > max(0.001, current[0]):
+                fw.restore_bones(self.rig, before)
+                self._reanchor_from_evaluated_rig(update_view_layer=True)
+                return
+            current = candidate
+
+    def _polish_skin_contact(self, context, overrides, touch, released_feet):
+        from . import prop_contact
+        role, hit, normal, _ = touch
+        arm = {r + role[-2:] for r in ("shoulder", "upper_arm", "forearm", "hand")}
+        if arm & (self.locked_roles | self._targets.fixed.keys() | (self._targets.positions.keys() - {role})):
+            return
+        graph = context.evaluated_depsgraph_get()
+        result = self._skin_pose.measure(graph, hit, normal)
+        if result is None:
+            return
+        side = role[-1]
+        wrist_name = prop_contact.hand_bone(self.rig, side, self.mapping)
+        for _ in range(3):
+            leading, error, clearance, nearest = result
+            depth = max(0.0, -clearance)
+            if error < 0.00195 and depth < 0.0006:
+                break
+            margin = .00035 + min(.0015, .055 * max(0., depth-.003))
+            target = hit + normal * max(margin, float((leading-hit) @ normal) - clearance + margin)
+            before = fw.snapshot_bones(self.rig, self.all_bones)
+            wrist = prop_contact.hand_matrix(self.rig.evaluated_get(graph), wrist_name).copy()
+            wrist.translation += Vector(target - leading)
+            try:
+                prop_contact.move_wrists(context, self.rig, {side: wrist}, mapping=self.mapping,
+                                         wrist_bones={side: wrist_name}, position_tolerance=.0006,
+                                         rotation_tolerance=.06, max_passes=1, batch_fk=True)
+            except prop_contact.ContactError:
+                fw.restore_bones(self.rig, before)
+                break
+            new = self._skin_pose.measure(graph, hit, normal)
+            if (new is None or new[1] > error + 0.0001 or max(0.0, -new[2]) > depth + 0.0001
+                    or new[1] + max(0.0, -new[2]) >= error + depth - 0.00005):
+                fw.restore_bones(self.rig, before)
+                break
+            result = new
+        self._reanchor_from_evaluated_rig()
+        nearest = result[3]
+        bi = self.model.bone_index[role]
+        actual_offset = self.w_rot[bi].T @ (nearest - self.w_pos[bi])
+        overrides[0] = (role, "SURFACE_TOUCH", hit, overrides[0][3], tuple(actual_offset), normal, touch[3])
+
     def _solve_from_baseline(
         self,
         active_overrides: Optional[Sequence[Tuple]],
@@ -1237,6 +1589,8 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         wrot0: np.ndarray,
         max_iters: int = 14,
         exact: bool = False,
+        refine: bool = False,
+        released_feet: Optional[Set[str]] = None,
     ) -> qp.SolveResult:
         if active_overrides is None:
             ov_list: List[Tuple] = []
@@ -1247,29 +1601,26 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
 
         active_role_set = {ov[0] for ov in ov_list}
         idx = self.model.bone_index
-        tasks: List[qp.SpatialTask] = []
+        stance_tasks: List[qp.SpatialTask] = []
+        planted_sides: Set[str] = set()
+        if released_feet is None:
+            released_feet = {
+                side for side in self.anchors if self._foot_released_by_overrides(side, ov_list, wpos0, wrot0)
+            }
 
         for side, anc in self.anchors.items():
             mode = getattr(self.props, f"fbp_foot_mode_{side.lower()}", "FLAT")
             if mode != "NONE" and side in self.foot_ref_pts:
-                # Dragging foot/toe always releases that foot's floor lock.
-                # Dragging shin/thigh (knee adjustment while standing!) KEEPS the foot planted on the floor
-                # unless the user deliberately pulls the shin/thigh upward > 8cm to lift the leg!
-                direct_foot_roles = {f"foot.{side}", f"toe.{side}"}
-                upper_leg_roles = {f"shin.{side}", f"thigh.{side}"}
-                release_foot = bool(active_role_set & direct_foot_roles)
-                if not release_foot and (active_role_set & upper_leg_roles):
-                    for ov in ov_list:
-                        if ov[0] in upper_leg_roles and ov[0] in idx:
-                            bi_ul = idx[ov[0]]
-                            loc_ul = np.asarray(ov[4] if len(ov) >= 5 else (0.0, 0.0, 0.0), dtype=np.float64)
-                            p0_ul = wpos0[bi_ul] + wrot0[bi_ul] @ loc_ul
-                            if float(ov[2][2]) - float(p0_ul[2]) > 0.08:
-                                release_foot = True
-                                break
-                if not release_foot:
+                if side not in released_feet:
                     hr, br, tr = self.foot_ref_pts[side]
-                    tasks.extend(fc.build_foot_contact_tasks(anc, mode, hr, br, tr, self.floor_z, weight_pos=1e5, preserve_z=True))
+                    stance_tasks.extend(fc.build_foot_contact_tasks(
+                        anc, mode, hr, br, tr, self.floor_z, weight_pos=1e5, preserve_z=True,
+                    ))
+                    planted_sides.add(side)
+
+        tasks = list(stance_tasks)
+        user_inputs: List[qp.SpatialTask] = []
+        fixed_inputs: List[qp.SpatialTask] = []
 
         dof_frozen = np.zeros(self.model.n_dofs, dtype=np.uint8)
 
@@ -1310,10 +1661,16 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         knee_seed_strength = 0.0
         want_leg_knee_seed = False
         scope_frozen_roles: Set[str] = set()
+        held_roles = (self._targets.positions.keys() & idx.keys()) - active_role_set if not is_pure_rot else set()
+        held_chain_roles: Set[str] = set()
+        if link_scope != "LOCAL":
+            for chain in (_ARM_L, _ARM_R, _LEG_L, _LEG_R, {"neck", "head"}):
+                if (held_roles | self._targets.fixed.keys()) & chain:
+                    held_chain_roles.update(chain)
 
         def _freeze_except(allowed_set: Set[str]) -> None:
             for r_all in self.model.bone_names:
-                if r_all not in allowed_set:
+                if r_all not in allowed_set and r_all not in held_chain_roles:
                     _freeze_role_dofs(r_all)
                     scope_frozen_roles.add(r_all)
 
@@ -1337,7 +1694,6 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             elif link_scope == "SMART":
                 # Top-down cascade: head -> neck -> chest/spine -> hips -> grounded legs only.
                 # If BOTH feet are airborne (grounded_legs empty), keep hips anchored so head drag doesn't float the whole body!
-                suppress_prior = True
                 if grounded_legs:
                     torso_spring_wrot = 3.0
                     hips_spring_wpos = 120.0
@@ -1409,7 +1765,6 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             elif link_scope == "SMART":
                 # Top-down cascade: arm (0.5) << shoulder (13) < torso (24) << hips (110) << drag (800).
                 # If BOTH feet are airborne (grounded_legs empty), keep hips anchored so hand drag doesn't teleport the whole floating body!
-                suppress_prior = True
                 if grounded_legs:
                     torso_spring_wrot = 10.0
                     hips_spring_wpos = 110.0
@@ -1425,7 +1780,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                     untouched.update(_ARM_L)
                 if "R" not in active_sides:
                     untouched.update(_ARM_R)
-                for r_u in untouched:
+                for r_u in untouched - held_chain_roles:
                     if r_u in idx:
                         _freeze_role_dofs(r_u)
                         scope_frozen_roles.add(r_u)
@@ -1451,7 +1806,6 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                         active_leg_set.update(_LEG_L)
                     elif r_ov.endswith(".R"):
                         active_leg_set.update(_LEG_R)
-                suppress_prior = True
                 is_direct_foot = bool(active_role_set & {"foot.L", "foot.R", "toe.L", "toe.R"})
                 hips_spring_wpos = 24.0 if is_direct_foot else 65.0
                 hips_spring_wrot = 22.0 if is_direct_foot else 45.0
@@ -1459,7 +1813,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 want_leg_knee_seed = True
                 _freeze_except(active_leg_set | grounded_legs | {"hips"} | _TORSO)
             else:
-                for r_u in _ARMS_ALL:
+                for r_u in _ARMS_ALL - held_chain_roles:
                     if r_u in idx:
                         _freeze_role_dofs(r_u)
                         scope_frozen_roles.add(r_u)
@@ -1470,39 +1824,38 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 suppress_prior = True
                 _freeze_except(_TORSO)
             elif link_scope == "SMART":
-                for r_u in _ARMS_ALL:
+                for r_u in _ARMS_ALL - held_chain_roles:
                     if r_u in idx:
                         _freeze_role_dofs(r_u)
                         scope_frozen_roles.add(r_u)
 
-        # Skip foot-contact tasks whenever hips & legs are already frozen (zero redundant constraints!)
         hips_frozen = bool(dof_frozen[:6].all()) if self.model.n_dofs >= 6 else False
-        if hips_frozen:
-            tasks = [t for t in tasks if t.task_type != qp.TASK_POS_L2_ANCHOR]
-
-        for role in self.frozen_roles:
+        for role, point in self._targets.fixed.items():
             if role in active_role_set:
                 continue
             if role in idx:
                 bi = idx[role]
-                if not hips_frozen:
-                    tasks.append(qp.SpatialTask(
-                        bi, qp.TASK_POS_L2_ANCHOR, (0.0, 0.0, 0.0),
-                        tuple(float(v) for v in wpos0[bi]), weight_pos=1e5,
-                    ))
+                fixed = qp.SpatialTask(
+                    bi, qp.TASK_POS_L2_ANCHOR, (0.0, 0.0, 0.0), point, weight_pos=1e5,
+                )
+                tasks.append(fixed)
+                fixed_inputs.append(fixed)
                 _freeze_role_dofs(role)
 
-        for role, target_p in self.lookat_targets.items():
+        for role in held_roles:
+            target = self._targets.positions[role]
+            anchor = qp.SpatialTask(
+                idx[role], qp.TASK_POS_L2_ANCHOR, target.offset, target.point, weight_pos=1e5,
+            )
+            tasks.append(anchor)
+            user_inputs.append(anchor)
+
+        for role, target_p in self._targets.lookat.items():
             if role in active_role_set or role not in idx:
                 continue
-            bname = self.mapping.role_to_bone[role]
-            R_rest = (self.rig.matrix_world @ self.rig.data.bones[bname].matrix_local).to_3x3().normalized()
-            f_loc = R_rest.transposed() @ Vector(self.mapping.front_axis_world)
-            tasks.append(qp.SpatialTask(
-                idx[role], qp.TASK_LOOKAT_L3,
-                (float(f_loc.x), float(f_loc.y), float(f_loc.z)),
-                tuple(float(v) for v in target_p), weight_rot=35.0,
-            ))
+            aim = qp.SpatialTask(idx[role], qp.TASK_LOOKAT_L3, self._forward_local(role), target_p, weight_rot=35.0)
+            tasks.append(aim)
+            user_inputs.append(aim)
 
         max_drag_disp = 0.0
         obstacle_obj_name: Optional[str] = None
@@ -1516,14 +1869,10 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 continue
             bi = idx[role]
             if kind == "LOOKAT":
-                bname = self.mapping.role_to_bone[role]
-                R_rest = (self.rig.matrix_world @ self.rig.data.bones[bname].matrix_local).to_3x3().normalized()
-                f_loc = R_rest.transposed() @ Vector(self.mapping.front_axis_world)
-                tasks.append(qp.SpatialTask(
-                    bi, qp.TASK_LOOKAT_L3,
-                    (float(f_loc.x), float(f_loc.y), float(f_loc.z)),
-                    tuple(float(v) for v in p_tar), weight_rot=60.0,
-                ))
+                aim = qp.SpatialTask(bi, qp.TASK_LOOKAT_L3, self._forward_local(role),
+                                     tuple(float(v) for v in p_tar), weight_rot=60.0)
+                tasks.append(aim)
+                user_inputs.append(aim)
             elif kind == "ROT":
                 tasks.append(qp.SpatialTask(
                     bi, qp.TASK_ROT_L3, (0.0, 0.0, 0.0),
@@ -1537,15 +1886,25 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 disp = float(np.linalg.norm(np.asarray(p_tar, dtype=np.float64) - p_cur))
                 if disp > max_drag_disp:
                     max_drag_disp = disp
-                max_iters = max(max_iters, 24)
+                if self._skin_pose is None:
+                    max_iters = max(max_iters, 24)
                 knee_seed_strength = 1.0
-                tasks.append(qp.SpatialTask(
+                goal = qp.SpatialTask(
                     bi, qp.TASK_POS_L3, tuple(float(v) for v in loc_off),
                     tuple(float(v) for v in p_tar), tuple(float(v) for v in q_tar),
                     weight_pos=8000.0,
-                ))
+                )
+                tasks.append(goal)
+                user_inputs.append(goal)
                 loc_n = float(np.linalg.norm(loc_arr))
-                if surf_nrm is not None and role.startswith("hand.") and loc_n > 0.03:
+                if self._skin_pose is not None and role.startswith("hand."):
+                    orientation = qp.SpatialTask(
+                        bi, qp.TASK_ROT_L3, target_quat=tuple(q_tar), weight_rot=210.0,
+                    )
+                    tasks.append(orientation)
+                    if refine:
+                        user_inputs.append(orientation)
+                elif surf_nrm is not None and role.startswith("hand.") and loc_n > 0.03:
                     u_f = loc_arr / loc_n
                     n_arr = np.asarray(surf_nrm, dtype=np.float64)
                     aim_pt = np.asarray(p_tar, dtype=np.float64) - n_arr * 0.35
@@ -1567,11 +1926,13 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                         knee_seed_strength = max(knee_seed_strength, min(1.0, (head_drop - 0.04) / 0.14))
                     if disp > 0.16:
                         knee_seed_strength = max(knee_seed_strength, min(1.0, (disp - 0.16) / 0.16))
-                tasks.append(qp.SpatialTask(
+                goal = qp.SpatialTask(
                     bi, qp.TASK_POS_L3, tuple(float(v) for v in loc_off),
                     tuple(float(v) for v in p_tar), tuple(float(v) for v in q_tar),
                     weight_pos=800.0,
-                ))
+                )
+                tasks.append(goal)
+                user_inputs.append(goal)
                 # Natural upper-body curve + head-leveling reflex when translating head
                 if role == "head":
                     tasks.append(qp.SpatialTask(
@@ -1613,22 +1974,24 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                         tuple(float(v) for v in q_t0),
                         weight_rot=torso_spring_wrot,
                     ))
+        hips_spring = None
         if hips_spring_wpos > 0.0 and not hips_frozen:
             q_h0 = qp.mat3_to_quat_np(wrot0[0])
-            tasks.append(qp.SpatialTask(
+            hips_spring = qp.SpatialTask(
                 0, qp.TASK_FRAME6D_L3, (0.0, 0.0, 0.0),
                 tuple(float(v) for v in wpos0[0]),
                 tuple(float(v) for v in q_h0),
                 weight_pos=hips_spring_wpos,
                 weight_rot=hips_spring_wrot,
-            ))
+            )
+            tasks.append(hips_spring)
 
         use_floor = bool(getattr(self.props, "fbp_floor_collision", True)) and (not hips_frozen or is_leg_only)
         use_self = bool(getattr(self.props, "fbp_self_collision", True)) and not is_local_rot_mode
         use_com = bool(getattr(self.props, "fbp_com_balance", True)) and not hips_frozen and not is_local_rot_mode
         if active_role_set & {"hips", "chest"}:
             use_com = False
-        prior_s = 0.0 if (is_local_rot_mode or suppress_prior) else float(getattr(self.props, "fbp_prior_strength", 0.0))
+        prior_s = 0.0 if (refine or is_local_rot_mode or suppress_prior) else float(getattr(self.props, "fbp_prior_strength", 0.0))
         com_blend = min(1.0, max_drag_disp / 0.20) if is_leg_only else 1.0
         com_support = self._compute_com_target(rpos0, active_role_set=active_role_set, stance_blend=com_blend)
         com_start = self._compute_current_com(wpos0, wrot0)
@@ -1651,14 +2014,14 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             com_w_xy = (22.0 if is_direct_foot_c else 12.0) if is_leg_only else 12.0
 
         t0 = time.perf_counter()
-        solve_tasks = list(tasks)
+        solve_tasks = [*stance_tasks, *fixed_inputs, *user_inputs] if refine else list(tasks)
         if obstacle_obj_name:
             obs_tasks = self._build_scene_obstacle_tasks(bpy.context, obstacle_obj_name, wpos0, wrot0, scope_frozen_roles)
             if obs_tasks:
                 solve_tasks.extend(obs_tasks)
         if prior_s > 1e-4 and ov_list:
             p_tasks, _ = npr.build_prior_guidance_tasks(
-                self.model, wpos0, wrot0, tasks,
+                self.model, wpos0, wrot0, (*stance_tasks, *user_inputs),
                 prior_strength=prior_s,
                 floor_z=self.floor_z,
                 height_m=self.mapping.height_m,
@@ -1666,16 +2029,31 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 dof_frozen=dof_frozen,
                 com_target=com_t if use_com else None,
                 interactive_baseline=True,
+                active_bones={idx[role] for role in active_role_set if role in idx},
+                baseline_com_target=tuple(float(v) for v in com_start) if use_com else None,
+                head_forward_local=self._forward_local("head") if "head" in idx else None,
+                foot_planted_lr=(float("L" in planted_sides), float("R" in planted_sides)),
             )
             if p_tasks:
                 solve_tasks.extend(p_tasks)
+                reach_tasks = fc.build_supported_reach_tasks(
+                    self.model, wpos0, wrot0, (*user_inputs, *fixed_inputs), stance_tasks,
+                    front_axis_world=self.mapping.front_axis_world, height_m=self.mapping.height_m,
+                    strength=prior_s, dof_frozen=dof_frozen,
+                )
+                if hips_spring is not None:
+                    for reach in reach_tasks:
+                        if reach.bone_idx == hips_spring.bone_idx:
+                            hips_spring.target_pos = (*hips_spring.target_pos[:2], reach.target_pos[2])
+                            break
+                solve_tasks.extend(reach_tasks)
 
         cfg = qp.SolveConfig(
             max_iters=max_iters,
-            damping=0.04,
+            damping=0.12 if refine else 0.04,
             max_pos_step=0.25,
             max_rot_step=0.45,
-            use_com=use_com,
+            use_com=use_com and not refine,
             com_target=com_t,
             com_weight_xy=com_w_xy,
             com_weight_z=0.0,
@@ -1687,7 +2065,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         q_init = q0.copy()
         if want_leg_knee_seed and max_drag_disp > 0.015:
             knee_seed_strength = max(knee_seed_strength, min(1.0, (max_drag_disp - 0.015) / 0.06))
-        if max_drag_disp > 0.015:
+        if not refine and max_drag_disp > 0.015:
             seed_scale = min(1.0, (max_drag_disp - 0.015) / 0.06)
             seed_items: List[Tuple[str, float, float]] = []
             if active_role_set & {"hand.L", "forearm.L"}:
@@ -1700,7 +2078,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 if not is_leg_only or (active_role_set & _LEG_R) or max_drag_disp > 0.10:
                     seed_items.append(("shin.R", 4.0 * knee_seed_strength, 8.0))
             for h_role, amp_deg, max_straight_deg in seed_items:
-                if h_role not in idx or h_role in self.frozen_roles or h_role in scope_frozen_roles:
+                if h_role not in idx or h_role in self._targets.fixed or h_role in scope_frozen_roles:
                     continue
                 hi_idx = idx[h_role]
                 off_h = int(self.model.dof_offset[hi_idx])
@@ -1801,6 +2179,15 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         self.rpos, self.rquat, self.q = res.root_pos, res.root_quat, res.q
         self.w_pos, self.w_rot, self.w_quat, _ = qp.compute_fk_np(self.model, self.rpos, self.rquat, self.q)
 
+        if self._skin_pose is not None and len(ov_list) == 1 and ov_list[0][1] == "SURFACE_TOUCH":
+            role, _, point, rotation, offset = ov_list[0][:5]
+            arm = {r + role[-2:] for r in ("upper_arm", "forearm", "hand")}
+            if not (arm & (self.locked_roles | self._targets.fixed.keys() | (self._targets.positions.keys() - {role}))):
+                wrist = Vector(point) - Quaternion(rotation) @ Vector(offset)
+                if skin_contact.place_arm(idx, self.w_pos, self.w_quat, role[-1], wrist, rotation):
+                    for joint in arm:
+                        i = idx[joint]
+                        self.w_rot[i] = qp.quat_to_mat3_np(self.w_quat[i])
         fw.apply_solved_pose(
             self.rig, self.mapping, self.model, self.w_pos, self.w_quat,
             exact=exact, use_fast=False,
@@ -1931,7 +2318,6 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             ], dtype=np.float64)
 
             if self.transform_mode == "LOOKAT":
-                self.lookat_targets[self.active_role] = p_arr
                 overrides.append((self.active_role, "LOOKAT", p_arr, q_arr, (0.0, 0.0, 0.0)))
                 drag_targets_vis.append((self.active_role, (0.0, 0.0, 0.0), tar))
                 if m_role and self.drag_start_mirror_quat is not None:
@@ -1941,7 +2327,6 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                         self.drag_start_mirror_quat.w, self.drag_start_mirror_quat.x,
                         self.drag_start_mirror_quat.y, self.drag_start_mirror_quat.z,
                     ], dtype=np.float64)
-                    self.lookat_targets[m_role] = pm_arr
                     overrides.append((m_role, "LOOKAT", pm_arr, qm_arr, (0.0, 0.0, 0.0)))
                     drag_targets_vis.append((m_role, (0.0, 0.0, 0.0), tar_m))
             else:
@@ -1954,7 +2339,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 if surf_hit is not None:
                     hit_w, nrm_w, obj_name = surf_hit
                     self.surface_snap_hit = obj_name
-                    pad = 0.004 if self.active_role.startswith("hand.") else 0.004
+                    pad = 0.0 if self._skin_pose is not None else 0.004
                     tar_s = hit_w + nrm_w * pad
                     p_s = np.array([tar_s.x, tar_s.y, tar_s.z], dtype=np.float64)
                     n_s = np.array([nrm_w.x, nrm_w.y, nrm_w.z], dtype=np.float64)
@@ -1962,6 +2347,11 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                         getattr(self, "drag_fingertip_local_offset", {}).get(self.active_role, (0.0, 0.0, 0.0))
                         if self.active_role.startswith("hand.") else (0.0, 0.0, 0.0)
                     )
+                    if self._skin_pose is not None:
+                        elbow = self.drag_start_wpos[self.model.bone_index.get(
+                            "forearm" + self.active_role[-2:], self.model.bone_index[self.active_role])]
+                        tip_off, rotation = self._skin_pose.target(nrm_w, self.drag_start_joint_quat, hit_w, elbow)
+                        q_arr = np.asarray(rotation)
                     overrides.append((self.active_role, "SURFACE_TOUCH", p_s, q_arr, tip_off, n_s, obj_name))
                     drag_targets_vis.append((self.active_role, tip_off, tar_s))
                     self._last_surface_touch = (self.active_role, p_s.copy(), n_s.copy(), obj_name)
@@ -1980,25 +2370,39 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                         overrides.append((m_role, "POS", pm_arr, qm_arr, self.drag_mirror_local_offset))
                         drag_targets_vis.append((m_role, self.drag_mirror_local_offset, tar_m))
 
+        changed = False
+        for role, kind, target, rotation, offset, *_ in overrides:
+            bi = self.model.bone_index[role]
+            if kind == "ROT":
+                changed = abs(float(np.dot(rotation, self.drag_start_wquat[bi]))) < 1.0 - 1e-8
+            else:
+                start = self.drag_start_wpos[bi] + self.drag_start_wrot[bi] @ np.asarray(offset)
+                changed = float(np.linalg.norm(target - start)) > 1e-5
+            if changed:
+                break
+        if not changed:
+            if self._drag_overrides:
+                self._restore_stroke_pose()
+            self._drag_overrides = []
+            self._push_overlay(context, drag_targets_vis, mouse_2d=(lx, ly))
+            return
+
         self._solve_from_baseline(
             overrides,
             rpos0=self.drag_start_rpos, rquat0=self.drag_start_rquat,
             q0=self.drag_start_q, wpos0=self.drag_start_wpos, wrot0=self.drag_start_wrot,
             max_iters=14, exact=False,
         )
+        self._drag_overrides = overrides
+        self._stroke_moved = True
         self._last_solve_t = time.perf_counter()
         self._push_overlay(context, drag_targets_vis, mouse_2d=(lx, ly))
 
-    def _reset_selected_transform(self, context, reset_kind: str) -> None:
+    def _reset_selected_transform(self, context, reset_kind: str, *, all_bones: bool = False) -> None:
         """Blender Alt+G / Alt+R / Alt+S reset: resets ALL body+IK bones when all-selected (A) or
         multi-selected, or resets just the active selected role (+ mirrored twin if X-Mirror ON)."""
         n_bl_sel = sum(1 for pb in self.rig.pose.bones if pb.select) if (self.rig and self.rig.pose) else 0
-        reset_all = bool(getattr(self, "all_selected", False)) or (self.selected_role is None and self.hover_role is None) or (n_bl_sel > 1)
-
-        snap = fw.snapshot_bones(self.rig, self.all_bones)
-        self.undo_stack.append(snap)
-        if len(self.undo_stack) > 30:
-            self.undo_stack.pop(0)
+        reset_all = all_bones or self.all_selected or n_bl_sel > 1 or not (self.selected_role or self.hover_role)
 
         protected = set(self.mapping.protected_bones)
         if reset_all:
@@ -2006,7 +2410,8 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             # Also include any currently selected non-protected non-calibration pose bone
             for pb in self.rig.pose.bones:
                 if (
-                    pb.select
+                    not all_bones
+                    and pb.select
                     and pb.name not in protected
                     and not pb.name.startswith(ra._NON_RESET_PREFIXES)
                     and pb.name not in target_bones
@@ -2015,8 +2420,6 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         else:
             tgt = self.selected_role or self.hover_role
             if not tgt or tgt not in self.mapping.role_to_bone:
-                if self.undo_stack:
-                    self.undo_stack.pop()
                 return
             roles_r = [tgt]
             m_tgt = _mirror_role(tgt) if self.mirror_x else None
@@ -2024,37 +2427,41 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 roles_r.append(m_tgt)
             target_bones = [self.mapping.role_to_bone[r] for r in roles_r if self.mapping.role_to_bone[r] in self.rig.pose.bones]
 
+        snap = self._capture_undo()
+        extra_bones = [bn for bn in target_bones if bn not in snap.bones]
+        snap.bones.update(fw.snapshot_bones(self.rig, extra_bones))
+        snap.scales.update((bn, tuple(self.rig.pose.bones[bn].scale)) for bn in extra_bones if bn in self.rig.pose.bones)
+        self._remember_undo(snap)
         for bn in target_bones:
             pb = self.rig.pose.bones.get(bn)
             if pb is None:
                 continue
-            if reset_kind == "ROT":
+            if reset_kind in ("ALL", "ROT"):
                 pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
                 pb.rotation_euler = (0.0, 0.0, 0.0)
                 pb.rotation_axis_angle = (0.0, 0.0, 1.0, 0.0)
-            elif reset_kind == "SCALE":
+            if reset_kind in ("ALL", "SCALE"):
                 pb.scale = (1.0, 1.0, 1.0)
-            else:
+            if reset_kind in ("ALL", "LOC"):
                 pb.location = (0.0, 0.0, 0.0)
 
         self._reanchor_from_evaluated_rig(init_anchors=reset_all, update_view_layer=True)
         if reset_all:
+            self._targets = _FrameTargets({}, {}, {})
             if getattr(self.props, "fbp_auto_floor_z", True) and self.anchors:
                 self.floor_z = min(a.floor_z_detected for a in self.anchors.values())
                 self.props.fbp_floor_z = self.floor_z
-            auto_map = getattr(self, "_auto_unlocked_feet", {})
-            for side, prev_m in list(auto_map.items()):
-                setattr(self.props, f"fbp_foot_mode_{side.lower()}", prev_m)
-            auto_map.clear()
+            self._restore_automatic_foot_modes()
             for side, anc in self.anchors.items():
                 self.foot_ref_pts[side] = fc.anchor_world_points(anc, self.w_pos, self.w_quat)
         else:
+            for role in roles_r:
+                self._targets.positions.pop(role, None)
+                self._targets.lookat.pop(role, None)
+                self._targets.fixed.pop(role, None)
             self._sync_foot_refs_from_current_pose()
-        if self.ui_mode == "PUPPET":
-            self.picker.refresh()
-            self._picker_dirty = False
-        else:
-            self._picker_dirty = True
+        self._persist_targets()
+        self._refresh_picker()
         self._push_overlay(context)
         verb = {"ROT": "旋转", "SCALE": "缩放", "LOC": "位移"}.get(reset_kind, "变换")
         if reset_all:
@@ -2064,35 +2471,140 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             self.report({"INFO"}, f"已重置「{lbl}」{'（含对称侧）' if len(target_bones) > 1 else ''}{verb}")
 
     def _start_fresh(self) -> None:
-        self.frozen_roles.clear()
-        self.lookat_targets.clear()
+        self._remember_undo(self._capture_undo())
+        self._targets = _FrameTargets({}, {}, {})
+        self._persist_targets()
         self._reanchor_from_evaluated_rig(init_anchors=True, update_view_layer=True)
         for side, anc in self.anchors.items():
             self.foot_ref_pts[side] = fc.anchor_world_points(anc, self.w_pos, self.w_quat)
-        if self.ui_mode == "PUPPET":
-            self.picker.refresh()
-            self._picker_dirty = False
-        else:
-            self._picker_dirty = True
+        self._refresh_picker()
         self.report({"INFO"}, "已将当前姿态锁定为新起点并清空钉子与约束")
 
     def _undo_stroke(self) -> None:
         if not self.undo_stack:
-            self.report({"INFO"}, "当前会话没有可撤销的摆姿步骤")
+            message = (
+                "已写入 NLA 修正层。结束摆姿会话后可使用 Blender 的撤销"
+                if self._nla_undo_boundary else "当前帧没有可撤销的摆姿步骤"
+            )
+            self.report({"INFO"}, message)
             return
-        snap = self.undo_stack.pop()
-        fw.restore_bones(self.rig, snap)
+        snap = self.undo_stack[-1]
+        if snap.action_edit is not None and not self._restore_action_keys(snap.action_edit):
+            self.report({"WARNING"}, "动作或关键帧已被其他操作改动，本次未撤销")
+            return
+        self.undo_stack.pop()
+        fw.restore_bones(self.rig, snap.bones)
+        for bn, scale in snap.scales.items():
+            if bn in self.rig.pose.bones:
+                self.rig.pose.bones[bn].scale = scale
+        self._targets = snap.targets
+        self._persist_targets()
+        self.locked_roles = snap.locked
+        self.foot_ref_pts = snap.foot_points
+        self._auto_unlocked_feet = snap.auto_unlocked_feet
+        for side, mode in snap.foot_modes.items():
+            setattr(self.props, f"fbp_foot_mode_{side.lower()}", mode)
         self._reanchor_from_evaluated_rig(update_view_layer=True)
-        for side, anc in self.anchors.items():
-            self.foot_ref_pts[side] = fc.anchor_world_points(anc, self.w_pos, self.w_quat)
-        if self.ui_mode == "PUPPET":
-            self.picker.refresh()
-            self._picker_dirty = False
-        else:
-            self._picker_dirty = True
+        self._refresh_picker()
         self.report({"INFO"}, f"已撤销上一步摆姿（剩余可撤销 {len(self.undo_stack)} 步）")
 
-    def _commit_keys(self, context) -> None:
+    def _restore_action_keys(self, edit: _ActionKeyEdit) -> bool:
+        anim = self.rig.animation_data
+        if anim is None or anim.action != edit.written_action or anim.action_slot is None:
+            return False
+        slot = anim.action_slot
+        if slot.identifier != edit.written_slot:
+            return False
+        bag = _active_key_bag(anim.action, slot)
+        if bag is None or _key_states(bag, edit.frame, edit.after) != edit.after:
+            return False
+        for (path, index), state in edit.before.items():
+            if state is not None:
+                continue
+            curve = bag.fcurves.find(path, index=index)
+            expected_count = int(bool(edit.after[(path, index)]))
+            if curve is not None and (len(curve.keyframe_points) > expected_count or curve.modifiers or curve.sampled_points):
+                return False
+        if anim.action != edit.previous_action:
+            if edit.previous_action is None and any(
+                (curve.data_path, curve.array_index) not in edit.after for curve in bag.fcurves
+            ):
+                return False
+            previous_slot = None
+            if edit.previous_action is not None and edit.previous_slot:
+                previous_slot = next(
+                    (item for item in edit.previous_action.slots if item.identifier == edit.previous_slot), None,
+                )
+                if previous_slot is None:
+                    return False
+            anim.action = edit.previous_action
+            if previous_slot is not None:
+                anim.action_slot = previous_slot
+            return True
+
+        for (path, index), state in edit.before.items():
+            curve = bag.fcurves.find(path, index=index)
+            if state is None:
+                if curve is not None:
+                    bag.fcurves.remove(curve)
+                continue
+            key = _key_at_frame(curve, edit.frame)
+            if not state:
+                if key is not None:
+                    curve.keyframe_points.remove(key, fast=True)
+            else:
+                co, left, right, *attrs = state
+                if key is None:
+                    key = curve.keyframe_points.insert(*co, options={"FAST"})
+                key.co = co
+                for name, value in zip(_KEY_ATTRIBUTES, attrs):
+                    setattr(key, name, value)
+                key.handle_left = left
+                key.handle_right = right
+            curve.update()
+        anim.action.update_tag()
+        return True
+
+    def _write_action_keys(self, frame, key_bones, key_loc, undo: _PoseUndo) -> int:
+        addresses = set()
+        for name in key_bones:
+            bone = self.rig.pose.bones.get(name)
+            if bone is None:
+                continue
+            if name in key_loc:
+                addresses.update((bone.path_from_id("location"), i) for i in range(3) if not bone.lock_location[i])
+            if bone.rotation_mode == "QUATERNION":
+                addresses.update((bone.path_from_id("rotation_quaternion"), i) for i in range(4))
+            elif bone.rotation_mode == "AXIS_ANGLE":
+                addresses.update((bone.path_from_id("rotation_axis_angle"), i) for i in range(4))
+            else:
+                addresses.update((bone.path_from_id("rotation_euler"), i) for i in range(3) if not bone.lock_rotation[i])
+
+        anim = self.rig.animation_data_create()
+        previous_action = anim.action
+        previous_slot = anim.action_slot.identifier if anim.action_slot is not None else ""
+        bag = _active_key_bag(anim.action, anim.action_slot)
+        before = _key_states(bag, frame, addresses)
+        # A shared or structurally incomplete Action needs its own copy so the
+        # write and undo never rebuild the Action used by another object.
+        if previous_action is not None and (previous_action.users > 1 or bag is None):
+            anim.action = previous_action.copy()
+            if previous_slot:
+                anim.action_slot = next(slot for slot in anim.action.slots if slot.identifier == previous_slot)
+        try:
+            return fw.keyframe_bones_to_action(
+                self.rig, key_bones, frame, key_location_bones=key_loc, interpolation="BEZIER",
+            )
+        finally:
+            action, slot = anim.action, anim.action_slot
+            bag = _active_key_bag(action, slot)
+            if bag is not None:
+                undo.action_edit = _ActionKeyEdit(
+                    previous_action, previous_slot, action, slot.identifier, frame,
+                    before, _key_states(bag, frame, addresses),
+                )
+
+    def _commit_keys(self, context, *, undo: Optional[_PoseUndo] = None) -> None:
         bpy.context.view_layer.update()
         frame = float(context.scene.frame_current) + float(context.scene.frame_subframe)
         write_mode = getattr(self.props, "fbp_write_mode", "AUTO_FK_IK")
@@ -2112,16 +2624,42 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 key_loc.add(spec.pole_bone)
 
         if write_mode == "NLA_LAYER":
-            res = fw.keyframe_bones_to_nla_layer(
-                self.rig, key_bones, frame, self.initial_snapshot,
-                key_location_bones=key_loc,
-                layer_name=getattr(self.props, "fbp_nla_layer", "FullBodyPose_Layer") or "FullBodyPose_Layer",
-            )
-            self.report({"INFO"}, f"已写入独立 NLA 修正层：{res.get('layer')}")
+            try:
+                res = fw.keyframe_bones_to_nla_layer(
+                    self.rig, key_bones, frame, self.initial_snapshot,
+                    key_location_bones=key_loc,
+                    layer_name=getattr(self.props, "fbp_nla_layer", "FullBodyPose_Layer") or "FullBodyPose_Layer",
+                )
+            except (RuntimeError, ValueError, WorkflowError) as error:
+                self.report({"WARNING"}, f"修正层写入失败，当前摆姿已保留。{error}")
+                return
+            if res.get("status") == "unchanged":
+                self.report({"INFO"}, "当前姿态没有需要写入修正层的变动")
+            else:
+                self.undo_stack.clear()
+                self._nla_undo_boundary = True
+                self._reanchor_from_evaluated_rig(update_view_layer=True)
+                self._refresh_picker()
+                self._push_overlay(context)
+                self.report({"INFO"}, f"已写入独立 NLA 修正层：{res.get('layer')}")
         else:
-            n_curves = fw.keyframe_bones_to_action(
-                self.rig, key_bones, frame, key_location_bones=key_loc, interpolation="BEZIER",
-            )
+            snapshot = undo or self._capture_undo()
+            try:
+                n_curves = self._write_action_keys(frame, key_bones, key_loc, snapshot)
+            except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+                restored = True
+                if snapshot.action_edit is not None:
+                    if self._restore_action_keys(snapshot.action_edit):
+                        snapshot.action_edit = None
+                    else:
+                        restored = False
+                        if undo is None:
+                            self._remember_undo(snapshot)
+                warning = "改动已回滚" if restored else "部分曲线可能已改动，请检查动作"
+                self.report({"WARNING"}, f"第 {frame:g} 帧关键帧写入失败，{warning}。{error}")
+                return
+            if undo is None and snapshot.action_edit is not None:
+                self._remember_undo(snapshot)
             self.report({"INFO"}, f"已于第 {frame:g} 帧写入 {n_curves} 条关键帧曲线（已保留全部手指与面部通道）")
 
     def _build_axis_guides(self) -> List[Tuple[Tuple[float, float, float, float], List[Tuple[float, float, float]]]]:
@@ -2197,9 +2735,22 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                     drag_lines.append(p1)
                     drag_target_pts.append(p1)
 
+        held_points = []
+        held_lines = []
+        for role, target in self._targets.positions.items():
+            if role not in self.model.bone_index or (self.dragging and role in (self.active_role, self.mirror_active_role)):
+                continue
+            bi = self.model.bone_index[role]
+            actual = self.w_pos[bi] + self.w_rot[bi] @ np.asarray(target.offset)
+            held_points.append((target.point, 0.022 * scale))
+            if float(np.linalg.norm(actual - target.point)) > 0.002:
+                held_lines.extend((tuple(actual), target.point))
+
         lookat_lines = []
-        for role, tp in self.lookat_targets.items():
+        for role, tp in self._targets.lookat.items():
             if role in self.model.bone_index:
+                if self.dragging and role in (self.active_role, self.mirror_active_role):
+                    continue
                 p0 = self.w_pos[self.model.bone_index[role]]
                 lookat_lines.append((float(p0[0]), float(p0[1]), float(p0[2])))
                 lookat_lines.append((float(tp[0]), float(tp[1]), float(tp[2])))
@@ -2276,7 +2827,11 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             "hl_is_selected": hl_is_selected,
             "active_role": self.active_role,
             "mirror_active_role": self.mirror_active_role if (self.dragging and self.mirror_x) else None,
-            "prior_strength": float(getattr(self.props, "fbp_prior_strength", 0.0)) if npr.prior_status()["available"] else 0.0,
+            "prior_strength": (
+                float(getattr(self.props, "fbp_prior_strength", 0.0))
+                if getattr(self.props, "fbp_link_scope", "SMART") != "LOCAL" and npr.prior_status()["available"]
+                else 0.0
+            ),
             "hover_label": hover_label,
             "cursor_tag_2d": cursor_tag_2d,
             "rot_dial_2d": rot_dial_2d,
@@ -2285,8 +2840,10 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             "mirror_hover_tris": self.picker.triangles_for_role(mirror_hl) if (show_hl and mirror_hl) else None,
             "handles": handles,
             "skeleton_lines": skel_lines,
-            "frozen_roles": set(self.frozen_roles),
+            "frozen_roles": set(self._targets.fixed),
             "locked_roles": set(self.locked_roles),
+            "held_points": held_points,
+            "held_lines": held_lines,
             "drag_lines": drag_lines,
             "drag_targets": drag_target_pts,
             "lookat_lines": lookat_lines,
@@ -2298,9 +2855,17 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
         })
 
     def modal(self, context, event):
-        if _REQUEST_STOP or self.rig is None or self.rig.name not in bpy.data.objects:
+        if self.rig is None or self.rig.name not in bpy.data.objects:
             self._finish_session(context)
             return {"FINISHED"}
+        frame_changed = self._sync_frame(context)
+        if _REQUEST_STOP:
+            if self.dragging:
+                self._cancel_transform(context, redraw=False)
+            self._finish_session(context)
+            return {"FINISHED"}
+        if frame_changed:
+            self._push_overlay(context)
 
         # Frame-rate coalesced drag tick
         if event.type == "TIMER":
@@ -2325,7 +2890,7 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
             self._last_mouse_canvas = (lx, ly)
 
         # In-session Ctrl+Z undo (when not mid-transform)
-        if event.type == "Z" and event.value == "PRESS" and event.ctrl and not self.dragging:
+        if event.type == "Z" and event.value == "PRESS" and event.ctrl and not event.shift and not self.dragging:
             self._undo_stroke()
             self._push_overlay(context)
             return {"RUNNING_MODAL"}
@@ -2358,6 +2923,22 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
 
         # Keyboard shortcuts inside 3D canvas (or during active transform)
         if event.value == "PRESS":
+            if event.type == "Z" and event.shift and not event.ctrl and not event.alt and not self.dragging:
+                role = self.selected_role or self.hover_role
+                release_roles = set(self._targets.positions) | set(self._targets.lookat)
+                if not self.all_selected:
+                    mirror = _mirror_role(role) if self.mirror_x else None
+                    release_roles.intersection_update((role, mirror))
+                if release_roles:
+                    self._remember_undo(self._capture_undo())
+                    for released in release_roles:
+                        self._targets.positions.pop(released, None)
+                        self._targets.lookat.pop(released, None)
+                    self._persist_targets()
+                    self._push_overlay(context)
+                    self.report({"INFO"}, "已解除选中的位置和视线约束")
+                return {"RUNNING_MODAL"}
+
             # A / Alt+A: Select All / Deselect All (so A + Alt+G / Alt+R / Alt+S works natively inside session!)
             if event.type == "A" and not self.dragging:
                 if event.alt:
@@ -2463,9 +3044,10 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                 self._push_overlay(context)
                 return {"RUNNING_MODAL"}
 
-            if event.type == "F":
-                tgt = self.active_role or self.selected_role or self.hover_role
+            if event.type == "F" and not self.dragging:
+                tgt = self.selected_role or self.hover_role
                 if tgt:
+                    self._remember_undo(self._capture_undo())
                     targets = [tgt]
                     m_tgt = _mirror_role(tgt) if self.mirror_x else None
                     if m_tgt and m_tgt in self.model.bone_index:
@@ -2478,20 +3060,23 @@ class ACW_OT_fullbody_pose_session(bpy.types.Operator):
                             else:
                                 self.locked_roles.discard(r_t)
                     else:
-                        turn_on = tgt not in self.frozen_roles
+                        turn_on = tgt not in self._targets.fixed
                         for r_t in targets:
                             if turn_on:
-                                self.frozen_roles.add(r_t)
+                                self._targets.fixed[r_t] = tuple(self.w_pos[self.model.bone_index[r_t]])
                             else:
-                                self.frozen_roles.discard(r_t)
+                                self._targets.fixed.pop(r_t, None)
+                        self._persist_targets()
                     self._push_overlay(context)
                 return {"RUNNING_MODAL"}
 
             if event.type == "C" and not self.dragging:
-                self.frozen_roles.clear()
-                self.lookat_targets.clear()
-                self._push_overlay(context)
-                self.report({"INFO"}, "已清空所有冻结钉子与视线约束")
+                if self._targets.positions or self._targets.lookat or self._targets.fixed:
+                    self._remember_undo(self._capture_undo())
+                    self._targets = _FrameTargets({}, {}, {})
+                    self._persist_targets()
+                    self._push_overlay(context)
+                    self.report({"INFO"}, "已清空本帧的位置、冻结和视线约束")
                 return {"RUNNING_MODAL"}
 
             if event.type in {"RET", "NUMPAD_ENTER"} and event.shift and not self.dragging:

@@ -214,6 +214,7 @@ def _draw_3d() -> None:
             if st.get("mode") == "HANDLES":
                 _STATIC_BATCHES["skel"] = _build_batch(shader, "LINES", st.get("skeleton_lines"))
             _STATIC_BATCHES["drag_lines"] = _build_batch(shader, "LINES", st.get("drag_lines"))
+            _STATIC_BATCHES["held_lines"] = _build_batch(shader, "LINES", st.get("held_lines"))
             _STATIC_BATCHES["lookat"] = _build_batch(shader, "LINES", st.get("lookat_lines"))
 
             # Colored 3D axis guide lines (list of (color_rgba, [(x,y,z), (x,y,z)]))
@@ -308,6 +309,11 @@ def _draw_3d() -> None:
             drag_dots: List[Tuple[float, float, float]] = []
             for pt in st.get("drag_targets", []):
                 drag_dots.extend(_disc_tris(pt, cam_u, cam_v, 0.018, 12))
+            held_dots = []
+            held_rings = []
+            for point, radius in st.get("held_points", []):
+                held_dots.extend(_disc_tris(point, cam_u, cam_v, radius * 0.52, 14))
+                held_rings.extend(_circle_lines(point, cam_u, cam_v, radius, 16))
 
             _BILLBOARD_BATCHES["nt"] = _build_batch(shader, "TRIS", normal_t)
             _BILLBOARD_BATCHES["nl"] = _build_batch(shader, "LINES", normal_l)
@@ -321,6 +327,8 @@ def _draw_3d() -> None:
             _BILLBOARD_BATCHES["at"] = _build_batch(shader, "TRIS", active_t)
             _BILLBOARD_BATCHES["al"] = _build_batch(shader, "LINES", active_l)
             _BILLBOARD_BATCHES["dd"] = _build_batch(shader, "TRIS", drag_dots)
+            _BILLBOARD_BATCHES["held_dots"] = _build_batch(shader, "TRIS", held_dots)
+            _BILLBOARD_BATCHES["held_rings"] = _build_batch(shader, "LINES", held_rings)
             _BILLBOARD_CACHE_KEY = bb_key
 
         _draw_batch(shader, _STATIC_BATCHES.get("skel"), (0.45, 0.78, 1.0, 0.42), width=1.6)
@@ -339,6 +347,9 @@ def _draw_3d() -> None:
         _draw_batch(shader, _BILLBOARD_BATCHES.get("al"), (0.45, 1.0, 0.78, 1.0), width=2.6)
         _draw_batch(shader, _STATIC_BATCHES.get("drag_lines"), (0.25, 1.0, 0.65, 0.95), width=2.4)
         _draw_batch(shader, _BILLBOARD_BATCHES.get("dd"), (1.0, 0.92, 0.25, 0.95))
+        _draw_batch(shader, _STATIC_BATCHES.get("held_lines"), (0.34, 0.65, 1.0, 0.75), width=1.5)
+        _draw_batch(shader, _BILLBOARD_BATCHES.get("held_dots"), (0.18, 0.52, 1.0, 1.0))
+        _draw_batch(shader, _BILLBOARD_BATCHES.get("held_rings"), (0.48, 0.80, 1.0, 1.0), width=2.4)
         _draw_batch(shader, _STATIC_BATCHES.get("lookat"), (0.98, 0.62, 0.15, 0.90), width=2.0)
         _draw_batch(shader, _STATIC_BATCHES.get("foot_discs"), (0.20, 0.92, 0.52, 0.88), width=2.2)
         _draw_batch(shader, _STATIC_BATCHES.get("com"), (1.0, 0.88, 0.20, 0.95), width=2.2)
@@ -372,14 +383,14 @@ def _draw_2d_hud() -> None:
     axis_txt = f" | {axis_zh}" if axis_zh else ""
     sym_txt = " | X轴对称:开" if st.get("mirror_x") else ""
     prior_s = float(st.get("prior_strength", 0.0) or 0.0)
-    prior_txt = f" | 先验:{int(round(prior_s * 100))}%" if prior_s > 1e-3 else " | 纯数值"
+    prior_txt = f" | 位置先验 {int(round(prior_s * 100))}%" if prior_s > 1e-3 else ""
     hover_label = st.get("hover_label", "点选或拖动身体部位")
     fps_txt = f"{st.get('last_ms', 0.0):.1f}ms"
     line1 = f"全身联动摆姿 · {mode_zh} · {op_zh}{axis_txt}{sym_txt}{prior_txt}  [{hover_label}]  ({fps_txt})"
     if st.get("dragging") and st.get("kb_active"):
         line2 = "移动鼠标变换 | 再按G沿骨滑动 / 再按R轨迹球 | X/Y/Z世界轴 XX/YY/ZZ局部轴 Shift+轴锁面 | 左键/回车确认 | 右键/Esc取消"
     else:
-        line2 = "点选后按 G移动 GG沿骨滑 R旋转 RR轨迹球 L视线 | 也可左键直接拖 | Alt+X对称 | Alt+R复原 | F钉住 C清钉 | Ctrl+Z撤销 | Esc退出"
+        line2 = "左键拖动 · G 移动 · R 旋转 · L 视线 · Shift+Z 解除蓝点 · F 冻结 · C 清约束 · Ctrl+Z 撤销 · Esc 退出"
 
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     gpu.state.blend_set("ALPHA")

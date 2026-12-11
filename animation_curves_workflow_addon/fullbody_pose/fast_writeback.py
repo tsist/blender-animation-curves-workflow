@@ -304,6 +304,7 @@ def sync_active_ik_controllers(
     *,
     force_all: bool = False,
     use_fast: bool = False,
+    limbs: Optional[Sequence[str]] = None,
 ) -> List[str]:
     """Update native IK target & pole bones for any limb whose IK mode is currently active."""
     if not mapping.ik_specs:
@@ -315,7 +316,7 @@ def sync_active_ik_controllers(
     written: List[str] = []
 
     for lid, spec in mapping.ik_specs.items():
-        if not force_all and not is_limb_ik_active(rig, spec):
+        if (limbs is not None and lid not in limbs) or (not force_all and not is_limb_ik_active(rig, spec)):
             continue
         if spec.end_role not in idx or spec.target_bone not in rig.pose.bones:
             continue

@@ -358,6 +358,8 @@ class ACW_OT_reset_fullbody_pose(bpy.types.Operator):
         from .. import workbench_tools
         rig = context.active_object
         try:
+            if puppet_modal.reset_active_session(context, rig):
+                return {"FINISHED"}
             mapping = detect_mapping(rig)
             target_bones = collect_resettable_body_bones(rig, mapping)
             protected = set(mapping.protected_bones)
@@ -391,7 +393,7 @@ INTERACTION_MODE_ITEMS = (
     ("HANDLES", "控制柄模式", "在关键关节显示叠加球柄"),
 )
 LINK_SCOPE_ITEMS = (
-    ("SMART", "全身平滑联动（推荐）", "头/手从上向下自然带动胸腔与骨盆，脚从下向上带动骨盆与重心；未触碰手臂保持自然不乱飞"),
+    ("SMART", "全身平滑联动（推荐）", "移动头、手或腿时，在联动范围内用姿态先验辅助躯干和四肢响应，并维持本帧已放置的点"),
     ("LOCAL", "仅当前肢体", "手/臂只动当前手臂、脚/腿只动当前腿、头/颈只动头颈，不带动骨盆与其他部位"),
     ("FULLBODY", "全身深度先验", "叠加高强度神经姿态先验驱动全身大幅协同摆姿"),
 )
@@ -429,7 +431,8 @@ def draw_fullbody_pose_section(layout, context, props, advanced: bool, icons) ->
             icon="CANCEL",
         )
         hint = box.row(align=True)
-        hint.label(text="会话运行中：左键拖动角色，Esc 或点此退回常规骨架控制", icon="INFO")
+        hint.label(text="松手保留本帧蓝点。选中后按 Shift+Z 解除", icon="INFO")
+        box.label(text="C 清空约束，Shift+Enter 从当前姿态重新开始")
     else:
         primary_button(
             box, "animation_curves.fullbody_pose_session", "启动全身联动摆姿",
@@ -439,7 +442,7 @@ def draw_fullbody_pose_section(layout, context, props, advanced: bool, icons) ->
     col.prop(props, "fbp_interaction_mode", text="交互模式")
     col.prop(props, "fbp_link_scope", text="联动范围")
     col.prop(props, "fbp_write_mode", text="写回方式")
-    if p_info["available"]:
+    if p_info["available"] and props.fbp_link_scope != "LOCAL":
         col.prop(props, "fbp_prior_strength", text="神经姿态先验", slider=True)
     row = box.row(align=True)
     row.prop(props, "fbp_foot_mode_l", text="左脚")
@@ -459,6 +462,10 @@ def draw_fullbody_pose_section(layout, context, props, advanced: bool, icons) ->
     box.operator("animation_curves.reset_fullbody_pose", text="一键复位全身姿态（还原默认）", icon="LOOP_BACK")
 
     # Daily in-between / mirror / pose library / motion paths (surfaces production_pose.py)
+    from . import finger_pose, prop_contact
+    finger_pose.draw(layout, context)
+    prop_contact.draw(layout, context)
+
     _, daily = section_panel(layout, "ACW_SEC_daily_pose", "日常补间、镜像与姿态库", icon="POSE_HLT", default_closed=False)
     if daily is not None:
         row = daily.row(align=True)
