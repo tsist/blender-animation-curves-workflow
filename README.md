@@ -6,12 +6,12 @@
 
 ## 下载与安装
 
-下载 0.8.0 的插件与配套技能。[GitHub Releases](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.8.0)
+插件 0.8.0 对应配套技能 0.8.1。两个发行页分别提供下载和 SHA-256 校验清单。[插件发行页](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.8.0) · [技能发行页](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/skill-v0.8.1)
 
 | 文件 | 用途 |
 | --- | --- |
 | `animation-0.8.0.zip` | Blender 5.3 Windows x64 离线扩展包，内置 C99/DAQP 原生内核、神经姿态先验权重与 Python 源码 |
-| `blender-animation-workflow-skill-0.8.0.zip` | `blender-animation-workflow` 技能与七份参考手册 |
+| `blender-animation-workflow-skill-0.8.1.zip` | `blender-animation-workflow` 技能与七份参考手册，包含摆手、接触区间和交接检查的请求示例 |
 | `SHA256SUMS` | 发行包 SHA-256 校验清单 |
 
 ### 1. 安装插件
@@ -22,7 +22,7 @@
 
 ### 2. 安装配套技能
 
-解压 `blender-animation-workflow-skill-0.8.0.zip`，将 `skills/blender-animation-workflow` 目录复制到你的 AI 代理技能目录，例如 `~/.agents/skills/` 或 `~/.codex/skills/`。
+解压 `blender-animation-workflow-skill-0.8.1.zip`，将 `skills/blender-animation-workflow` 目录复制到你的 AI 代理技能目录，例如 `~/.agents/skills/` 或 `~/.codex/skills/`。
 
 ## 核心能力
 

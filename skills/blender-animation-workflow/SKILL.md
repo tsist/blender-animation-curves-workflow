@@ -1,13 +1,13 @@
 ---
 name: blender-animation-workflow
-description: 使用 Animation Curves Workflow 执行 Blender 全身摆姿、脚底踩实、五指摆姿与皮肤接触、道具交接和关键帧烘焙。也适用于简形 FK 角色、受管姿态、双人或多人对手戏、动作片段复用、音乐卡点和实体视口录屏。
+description: 使用动画曲线工作台在 Blender 中摆全身和五指姿态，处理指腹触物、包握、薄片侧捏、双手拿取与换手、接触区间和关键帧烘焙。也用于脚底踩实、简形 FK 角色、受管姿态、多人对手戏、音乐卡点、动作片段复用和视口预览。
 metadata:
-  version: "0.8.0"
+  version: "0.8.1"
 ---
 
 # 动画曲线工作流
 
-本技能属于 [动画与模拟部门](https://github.com/tsist/blender-ai-workflow/blob/main/skills/blender-work-methodology/references/departments/animation.md)，负责把绑定好的角色或简形骨架做成节奏扎实、接触可信的动作表演，管理双人、灯光与多事件同步及音乐卡点，复用成熟动作片段，并输出原生实体视口预览交给下游。开始前先用 `blenderctl.ps1 discover --product animation` 查出当前宿主可用的版号与入口参数，所有改动都在独立工作副本上执行。
+本技能属于 [动画与模拟部门](https://github.com/tsist/blender-ai-workflow/blob/main/skills/blender-work-methodology/references/departments/animation.md)，负责把绑定好的角色或简形骨架做成节奏扎实、接触可信的动作表演，管理双人、灯光与多事件同步及音乐卡点，复用成熟动作片段，并输出原生实体视口预览交给下游。单独安装 Blender 扩展即可使用「A·动画」侧栏。完整工作区还可通过 `blenderctl.ps1 discover --product animation` 查询命令行入口。编辑前先保存独立工作副本。
 
 ## 怎么做
 
@@ -15,7 +15,7 @@ metadata:
 
 在 `work/audit/<批次名>/` 下建好独立的作业目录，复制一份私有工作副本再开工。保留原文件当对照，改坏了随时退回。
 
-先跑只读检查摸清场景里的角色名、Action、Action Slot、通道和当前事件记录：
+在工程副本中核对角色、动作、动作槽和现有事件。工作区提供公共命令行时，可以先查询入口。
 
 ```powershell
 $ctl = './blenderctl.ps1'
@@ -97,12 +97,12 @@ $ctl = './blenderctl.ps1'
 - `pose` 以骨名限定 `breakdown`、`push`、`relax` 或 `mirror_paste`。镜像需在 `options.source_bones` 单独指定来源骨骼。`motion_paths` 按选定骨骼生成或清除原生轨迹缓存。
 - `pose_asset` 用 `capture` 生成 Asset Browser 的本地 Action 位姿资产，再用 `apply` 从同工程的 `asset_name` 取姿，并在指定帧写入选定骨骼。需要从其他工程复用时，先在 Asset Browser 追加对应 Action。
 
-### 全身摆姿、五指接触与道具交接（v0.8.0）
+### 全身摆姿、五指接触与道具交接（插件 0.8.0）
 
-1. 在姿态模式打开「A·动画 → 姿态」，点击「启动全身联动摆姿」。`M` 切换人偶和控制柄。用 `F` 固定位置，`Shift+F` 锁定变换通道，`K` 插入关键帧。两脚落地模式分别在侧栏设置。按 `Ctrl` 拖到道具表面，松手后用实际食指蒙皮校正。
-2. 摆握姿时，在「五指摆姿与表面接触」选择手侧、握法与道具表面。用「锁定手指」保留已贴稳的指腹，再用「只调整一根手指」或「固定指腹并调整指向」修正。**5 毫米薄片侧捏只提供自动初姿，近景需要逐指手调。**
-3. 在「持物与换手」记录两手握姿，填写接住和松开帧，在重叠帧切换主导者。用「重算预览」和「检查双手蒙皮相交」检查动作。从「烘焙关键帧」生成角色与道具的普通动作，再在未启用插件的 Blender 中重开，检查抓点、双手轮廓和撤手路径。
-4. 工作区配有 `blenderctl.ps1` 时，用 `animation production` 调用 `fullbody_pose`、`foot_plant`、`hand_pose` 或 `prop_contact`。全身使用 0.7.1 的姿态先验权重，五指通过独立的指节与皮肤接触求解。[操作和请求示例](references/fullbody-pose.md)
+1. 在「A·动画 → 姿态」点击「启动全身联动摆姿」。`M` 切换人偶和控制柄，`F` 固定或释放本帧的部位位置，`Shift+F` 锁定或解锁变换通道，`K` 插键。脚底支撑模式在侧栏分左右脚设置。按 `Ctrl` 拖动或开启「表面触碰」可以选取静物表面。松手后再检查实际指腹位置。
+2. 拿道具时，在「五指摆姿与表面接触」选择手侧和握法，拾取道具并沿柄或薄边拖动。「锁定手指」保留已贴稳的手指，再按一次可解锁。**5 毫米薄片侧捏需要手调**。转到能看清薄边的角度，用「只调整一根手指」修正夹持另一侧的指腹。
+3. 在「持物与换手」记录两只手的握姿和接触区间，在双手都握着道具的帧切换主导者，再点「重算预览」。「检查双手蒙皮相交」检查左右手之间的穿插。另看指腹与道具的间隙和穿入、空闲手撤离的路径，以及放回时手与桌面的关系。
+4. 保留可编辑工程，另用「烘焙关键帧」生成普通动作，在独立 Blender 进程中重开烘焙副本，检查接住、换手与松开。工作区配有 `blenderctl.ps1` 时可用 `hand_pose` 摆手，用 `prop_contact` 管理和烘焙交接。[界面操作和请求示例](references/fullbody-pose.md)
 
 ## 交给下游
 

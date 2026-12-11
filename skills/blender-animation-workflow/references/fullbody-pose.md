@@ -101,4 +101,57 @@
 3. 在重叠区间，将接手的一侧选为主导并点「本帧设为主导」。改抓点时点「用本帧更新握姿」，再点「重算预览」。
 4. 预览或烘焙后使用「检查双手蒙皮相交」。需要交给其他动画师时，点「烘焙关键帧」生成角色和道具的普通动作，在未启用插件的 Blender 中重开检查。「恢复源动作」可返回编辑前的动作。
 
-命令行单帧摆手用 `op="hand_pose"`，指定角色、道具、手侧、握法、世界空间表面点和法线，可附切向轴、固定手指和帧。道具交接用 `op="prop_contact"` 的 `configure`、`capture`、`driver`、`rebuild` 或 `bake` 操作。`command="check_hands"` 检查双手相交，`half_frames` 可启用半帧采样。每步使用上一次返回的候选工程。
+## 用命令行复现摆手和换手
+
+在配有 `blenderctl.ps1` 的工作区运行 `blenderctl.ps1 discover --product animation --edition 0.8.0 --action animation.hand_pose` 查看入口。每个 JSON 文件只放一次操作。以下摆手示例取自第 12 帧的短圆筒镜头。使用其他工程时，把两个对象名以及抓点、法线、切向改为当前帧道具表面的实际值。抓点与方向使用世界坐标。
+
+```json
+{
+  "op": "hand_pose",
+  "object": "角色骨架",
+  "prop": "交接短圆筒",
+  "frame": 12,
+  "side": "R",
+  "mode": "WRAP",
+  "point": [-0.01991858, -0.2625, 0.973],
+  "normal": [-0.8660254, 0.5, 0],
+  "tangent": [0, 0, 1]
+}
+```
+
+`side` 取 `L` 或 `R`。六种握法依次为圆柄包握 `WRAP`、细柄勾握 `HOOK`、点按 `POINT`、扶掌 `PALM`、指腹捏取 `PINCH` 和薄片侧捏 `SIDE_PINCH`。可用 `fixed_digits` 指定需要保留的手指，例如 `["thumb"]` 保留拇指的指节姿势。摆好手腕后只改指节，可同时设 `place_wrist` 为 `false`。
+
+道具交接的 `object` 填道具网格名。先给角色和道具安排基础动作，在接住帧把手摆好。以下各行分别是一份独立的 `prop_contact` 请求所需的字段。将字段与 `"op": "prop_contact"`、`"object": "交接短圆筒"` 放在同一个 JSON 对象中。交接使用整数帧。下面按新建交接的顺序填写。角色和道具需位于当前视图层，道具由自身动作驱动，先在工程副本中解除直接骨架父级和活动约束。已有交接的道具可从重算或检查开始。
+
+| 操作 | 请求中的字段 |
+|---|---|
+| 设置角色和预览区间 | `"command": "configure", "rig": "角色骨架", "start": 1, "end": 84` |
+| 读取接住帧的右手握姿 | `"command": "capture", "side": "R", "frame": 12, "start": 12, "end": 64, "blend": 6` |
+| 读取起初双手托起时的左手握姿 | `"command": "capture", "side": "L", "frame": 12, "start": 12, "end": 28, "blend": 6` |
+| 读取左手接回道具的握姿 | `"command": "capture", "side": "L", "frame": 47, "start": 47, "end": 79, "blend": 6` |
+| 第 18 帧由右手带道具 | `"command": "driver", "frame": 18, "driver": "R"` |
+| 第 57 帧换给左手 | `"command": "driver", "frame": 57, "driver": "L"` |
+| 第 76 帧落桌后由道具自身的动作主导 | `"command": "driver", "frame": 76, "driver": "PROP"` |
+| 重算、烘焙或恢复源动作 | `"command": "rebuild"`、`"command": "bake"` 或 `"command": "restore"` |
+
+把摆手请求保存为 `hand.json`。在 PowerShell 中将 `$sceneFile` 指向自己的工程副本，按以下方式运行。每做完一步，下一步沿用回执中的工程路径和校验值。
+
+```powershell
+$sceneFile = (Resolve-Path './shot.blend').Path
+$sourceHash = (Get-FileHash -LiteralPath $sceneFile -Algorithm SHA256).Hash.ToLowerInvariant()
+$reply = & ./blenderctl.ps1 animation production --file $sceneFile --expected-sha256 $sourceHash --manifest ./hand.json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$reply.ok) { throw ($reply.error | ConvertTo-Json -Compress) }
+$sceneFile = $reply.data.candidate.file
+$sourceHash = $reply.data.candidate.expected_sha256
+```
+
+重算或烘焙后，用下面的完整请求检查两手。它会从道具设置的预览起止帧读取左右手蒙皮。半帧检查包含接近和撤手期间。请另外在近景中查看手与道具、手与桌面的接触。
+
+```json
+{
+  "op": "prop_contact",
+  "object": "交接短圆筒",
+  "command": "check_hands",
+  "half_frames": true
+}
+```
