@@ -1,39 +1,16 @@
-# 参考文档与证据索引
+# 动画工作流的公开资料
 
-本页集中登记动画工作流的接口文档、固定包路径与各阶段实测交付证据，方便查溯来源与复核基线。当前宿主与版号以 `blenderctl.ps1 discover --product animation` 实时输出为准。
+以下资料对应 Blender 5.3.0 与动画曲线工作台 0.9.0。扩展包提供侧栏操作。使用工作区命令前先运行 `./blenderctl.ps1 discover --product animation`，核对本地提供的版本和动作。
 
-## 项目接口与交接文档
+- [插件与技能下载](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.9.0)
+- [功能说明与实测范围](https://github.com/tsist/blender-animation-curves-workflow/blob/v0.9.0/README.md)
+- [缓动面板和轨迹检查](https://github.com/tsist/blender-animation-curves-workflow/blob/v0.9.0/animation_curves_workflow_addon/README-EASING.zh-CN.md)
+- [预设与曲线回归测试](https://github.com/tsist/blender-animation-curves-workflow/tree/v0.9.0/tests)
+- [版本记录](https://github.com/tsist/blender-animation-curves-workflow/blob/v0.9.0/CHANGELOG.md)
+- [插件许可和第三方组件](https://github.com/tsist/blender-animation-curves-workflow/blob/v0.9.0/THIRD_PARTY_NOTICES.md)
+- [全身摆姿、手部接触和道具交接](fullbody-pose.md)
+- [选段缓动与命令行请求](easing.md)
 
-- [动画与模拟部门卡](https://github.com/tsist/blender-ai-workflow/blob/main/skills/blender-work-methodology/references/departments/animation.md)
-- [镜头时序与动画支撑交接文档](../../../../docs/cli/workflows/shot-timing.md)
-- [自研插件动作映射（绑定/动画/相机）](../../../../work/audit/<batch>/)
-- 公共入口：`./blenderctl.ps1`
-- 固定插件工作目录：`<PROJECT_ROOT>\tools\animation_curves_workflow_addon`
-- Windows 交付安装包：`<PROJECT_ROOT>\deliveries\animation_curves_workflow_0.7.0_windows.zip`
+## 自行复核
 
-## 专项实测与交付证据
-
-- **v0.7.0 全身联动摆姿、神经先验与通用防滑踩实验收**：
-  - 四类骨架（C94 / Rigify / Mixamo / Generic FK）10 项 CLI 与独立冷重开验收：`work/audit/<batch>/acceptance_summary.json`
-  - 神经姿态先验 A/B 对照、性能基准与冷重开验收：`work/audit/<batch>/acceptance_v070_summary.json`
-- **六项姿态编辑实测**：`work/audit/<batch>/`
-- **四人项目写入实跑**：`work/audit/<batch>/`
-- **冻结素材公共入口、冷开与重放**：`work/audit/<batch>/`
-- **双人完整片段事件首例**：
-  - 流程汇总：`<PROJECT_ROOT>\work\animation-first-fight-20261116-v001\public-workflow-v001\summary.json`
-  - 请求样例目录：`<PROJECT_ROOT>\work\animation-first-fight-20261116-v001\delivery-candidate-v001\`（含 `capture.json`、`retime.json`、`resources.json`）
-  - 原生录屏验收：`<PROJECT_ROOT>\work\animation-first-fight-20261116-v001\native-window-recording-v002\qualification.json`
-- **普通对象局部改时与连续改时**：
-  - 首轮验收：`<PROJECT_ROOT>\work\charge-local-edit-20261117-v001\delivery-v001\VERIFIED.json`
-  - 连续往返验收：`<PROJECT_ROOT>\work\charge-local-edit-20261117-v001\delivery-v002\VERIFIED.json`
-  - 实体对象色录屏验收：`<PROJECT_ROOT>\work\charge-solid-20261117-v001\delivery-v002\README.md` 与 `native-recording-v003\qualification.json`
-- **多事件四人工程与光材卡点**：
-  - 四人可编辑交付：`<PROJECT_ROOT>\work\animation-completion-20261117-v001\delivery-four-v001\`
-  - 光材卡点交付：`<PROJECT_ROOT>\work\animation-completion-20261117-v001\first-fight-color-v001\delivery-v001\README.md`
-  - 选段与手柄复核：`<PROJECT_ROOT>\work\animation-completion-20261117-v001\trim-work\` 与 `handle-fix\COLD.json`
-- **双人、无骨骼分件与四人素材复用**：
-  - 双人整段提取与验收：`<PROJECT_ROOT>\work\animation-reuse-20261117-v001\ASSET-EXTRACT.json` 与 `delivery-candidate-v001\VERIFIED.json`
-  - 无骨骼分件整段与选段：`<PROJECT_ROOT>\work\animation-completion-20261117-v001\rigid-parts\integration-040\` 与 `rigid-trim-integration-v001\README.md`
-  - 四人整段互动复用：`<PROJECT_ROOT>\work\animation-completion-20261117-v001\four-clip-native-v001\README.md`
-- **真实音频分析与局部校正首例**：`<PROJECT_ROOT>\work\animation-music-20261117-v001\delivery-candidate-v002\`
-- **共享知识库参考**：Wiki 条目 `procedures/blender-clip-native-frame-and-semantic-offset-identity.md`
+保留工程副本，记录起止帧、动作槽与受保护的关键姿势。调速后重新打开工程，对照原动作核对邻段、接触和脚底。拍点复用时比较插键前后的曲线值，并单独核对属性范围。

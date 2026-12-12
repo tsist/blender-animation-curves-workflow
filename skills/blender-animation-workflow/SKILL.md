@@ -1,8 +1,8 @@
 ---
 name: blender-animation-workflow
-description: 使用动画曲线工作台在 Blender 中摆全身和五指姿态，处理指腹触物、包握、薄片侧捏、双手拿取与换手、接触区间和关键帧烘焙。也用于脚底踩实、简形 FK 角色、受管姿态、多人对手戏、音乐卡点、动作片段复用和视口预览。
+description: 使用动画曲线工作台在 Blender 中摆全身和五指姿态，处理指腹触物、包握、薄片侧捏、双手拿取与换手、接触区间和关键帧烘焙。也用于选段缓动、沿路径变速、动作预设、过冲弹跳、曲线和拍点复用、脚底踩实、简形 FK 角色、受管姿态、多人对手戏、音乐卡点、动作片段复用和视口预览。
 metadata:
-  version: "0.8.1"
+  version: "0.9.0"
 ---
 
 # 动画曲线工作流
@@ -90,14 +90,18 @@ $ctl = './blenderctl.ps1'
 
 `transfer` 逐帧读源世界矩阵，可带目标帧偏移，回执对照目标矩阵误差。`rotate` 隔离目标 Action 后转换旋转表示，长弧画面用含子帧的数值检查。无法安全保留任意 NLA、共享对象、线性旋转外推或半组四元数底层时会返回冲突。不同源工程可同批并行。同一工程的修正、转换有顺序时，显式接前项工作副本。冷开核对修正层静音后底层恢复、范围外姿态及邻 Slot。
 
-使用 `animation production --file <绝对工程> --expected-sha256 <源指纹> --manifest <操作JSON>` 可直接提交 0.5.0 的候选作业。该命令与 `production.run` 共用后台作业、源文件保护和回执。目标曲线用精确的 `path` 和 `index` 指定，回执会列出与驱动重叠的地址。对 Rigify 生成的驱动骨骼，在绑定侧查对应的可编辑控制器。
+使用 `animation production --file <绝对工程> --expected-sha256 <源指纹> --manifest <操作JSON>` 可提交候选作业。该命令与 `production.run` 共用后台作业、源文件保护和回执。目标曲线用精确的 `path` 和 `index` 指定，回执会列出与驱动重叠的地址。对 Rigify 生成的驱动骨骼，在绑定侧查对应的可编辑控制器。
 
 - `correction` 可设 `blend_type: "COMBINE"`。常用位移按增量填写，多分量旋转和缩放遵循 Blender 原生 NLA Combine 规则。每条曲线可设 `interpolation: "BEZIER"`，现有请求默认仍为 `LINEAR`。骨骼标量属性使用 `pose.bones["upper_arm_parent.L"]["IK_FK"]` 和 `index: 0`，自定义属性的中性值以原生属性默认值为准。
 - `graph` 点名对象和动作槽中的既有 `channels`。工具可选 `euler_filter`、`gaussian_smooth`、`butterworth_smooth`、`decimate` 或 `stepped`。`stepped` 的 `frame_step` 默认是 2。处理前后的 Action 可在候选中做对照。
 - `pose` 以骨名限定 `breakdown`、`push`、`relax` 或 `mirror_paste`。镜像需在 `options.source_bones` 单独指定来源骨骼。`motion_paths` 按选定骨骼生成或清除原生轨迹缓存。
 - `pose_asset` 用 `capture` 生成 Asset Browser 的本地 Action 位姿资产，再用 `apply` 从同工程的 `asset_name` 取姿，并在指定帧写入选定骨骼。需要从其他工程复用时，先在 Asset Browser 追加对应 Action。
 
-### 全身摆姿、五指接触与道具交接（插件 0.8.0）
+### 选段缓动、动作预设与节奏复用（插件 0.9.0）
+
+从曲线编辑器或三维视图的「A·动画 → 缓动与节奏」进入。默认沿原路径变速，保留原有关键姿势。递接道具时先标记双方的握持区间，核对世界轨迹、手指和道具，最后看同机位视频。工作区具备动画命令行时查 `blenderctl.ps1 discover --product animation --edition 0.9.0 --action animation.easing`。先在工作副本预览，确认后再写入独立动作。见 [缓动、拍点与烘焙操作](references/easing.md)。
+
+### 全身摆姿、五指接触与道具交接
 
 1. 在「A·动画 → 姿态」点击「启动全身联动摆姿」。`M` 切换人偶和控制柄，`F` 固定或释放本帧的部位位置，`Shift+F` 锁定或解锁变换通道，`K` 插键。脚底支撑模式在侧栏分左右脚设置。按 `Ctrl` 拖动或开启「表面触碰」可以选取静物表面。松手后再检查实际指腹位置。
 2. 拿道具时，在「五指摆姿与表面接触」选择手侧和握法，拾取道具并沿柄或薄边拖动。「锁定手指」保留已贴稳的手指，再按一次可解锁。**5 毫米薄片侧捏需要手调**。转到能看清薄边的角度，用「只调整一根手指」修正夹持另一侧的指腹。
@@ -126,6 +130,7 @@ $ctl = './blenderctl.ps1'
 
 ## 参考
 
+- [选段缓动、拍点与独立副本](references/easing.md)
 - [全身摆姿、手部接触与道具交接](references/fullbody-pose.md)
 - [角色姿态与支撑](references/pose-and-support.md)
 - [双人灯光事件与音乐卡点](references/events-and-cues.md)

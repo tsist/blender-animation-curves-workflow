@@ -15,6 +15,9 @@ def _object(context, name):
 def apply(context, request):
     if not isinstance(request, dict):
         native.fail('INVALID_REQUEST', 'Animation production request must be an object')
+    if request.get("op") == "easing":
+        from . import easing
+        return easing.apply(context, request)
     fields = {
         'slot': ({'manifest', 'action_name', 'slot_identifier'}, {'base_track'}),
         'correction': ({'object', 'start', 'end', 'channels'}, {'layer_name', 'blend_type'}),

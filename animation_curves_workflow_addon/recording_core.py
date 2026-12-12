@@ -36,9 +36,8 @@ DEFAULT_QUEUE_FRAMES = 6
 DEFAULT_CRF = 18
 DEFAULT_PRESET = "ultrafast"
 DEFAULT_THREADS = 2
-# Main-thread-confirmed local encoder for this machine.  This is only a
-# default candidate; an explicit public path or ANIMATION_FFMPEG overrides it.
-DEFAULT_FFMPEG_PATH = r"F:\ComfyUI\tools\ffmpeg\bin\ffmpeg.exe"
+# Use an explicit encoder path, ANIMATION_FFMPEG or PATH on the target machine.
+DEFAULT_FFMPEG_PATH = ""
 _SCRIPT_SUFFIXES = {
     ".py", ".bat", ".cmd", ".ps1", ".sh",
     ".js", ".vbs", ".wsf", ".php", ".pl", ".rb",
@@ -257,8 +256,8 @@ def resolve_ffmpeg(explicit: str | os.PathLike[str] | None = "",
                    default_path: str | os.PathLike[str] | None = None) -> str:
     """Find an existing ffmpeg without installing or modifying anything.
 
-    Precedence: explicit public path, ANIMATION_FFMPEG, this machine's known
-    local default, PATH.  The returned path is used only as argv[0] for the
+    Precedence: explicit public path, ANIMATION_FFMPEG, optional caller
+    default, PATH.  The returned path is used only as argv[0] for the
     fixed rawvideo encoder command; no arbitrary script or arguments are run.
     """
     if explicit:
@@ -288,7 +287,6 @@ def resolve_ffmpeg(explicit: str | os.PathLike[str] | None = "",
             f"PATH ffmpeg is not a native executable: {which}")
     raise PreflightError(
         "ffmpeg was not found; set ANIMATION_FFMPEG or pass ffmpeg_path. "
-        f"The known local default is {DEFAULT_FFMPEG_PATH}. "
         "This candidate does not install or download ffmpeg."
     )
 
