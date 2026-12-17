@@ -236,6 +236,7 @@ def _new_clip(anim, name, action, slot, start, end, extrapolation, *, before=Non
         clip.blend_type = blend_type
         clip.extrapolation = extrapolation
         if source_range is not None:
+            clip.action_frame_end = source_range[1]
             clip.action_frame_start, clip.action_frame_end = source_range
         clip.frame_start = start
         clip.frame_end = end

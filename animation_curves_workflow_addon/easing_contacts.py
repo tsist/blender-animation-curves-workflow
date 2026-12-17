@@ -249,7 +249,7 @@ def _approach_warning(row, before, after):
 
 
 def compare(before, after):
-    """Report baseline slip and reject newly changed protected relative poses."""
+    """Absolute slip and edit-induced drift are independent rejection gates."""
     if (not isinstance(before, _Snapshot) or not isinstance(after, _Snapshot)
             or before.unit_scale != after.unit_scale or before.holds.keys() != after.holds.keys()):
         raise ValueError("前后握持区间或场景单位不同，无法核对")
@@ -266,6 +266,10 @@ def compare(before, after):
                                  f"{position:.3f} 毫米、{angle:.3f} 度，超过握持保护范围")
         old_slide = _metrics({frame: _difference(old[row.start], pose, before.unit_scale) for frame, pose in old.items()})
         new_slide = _metrics({frame: _difference(new[row.start], pose, after.unit_scale) for frame, pose in new.items()})
+        if (new_slide["position_mm"] > _POSITION_LIMIT_MM or new_slide["rotation_deg"] > _ROTATION_LIMIT_DEG):
+            raise ValueError(f"{row.object} 的 {row.bone} 仍有绝对滑移 "
+                             f"{new_slide['position_mm']:.4f} 毫米、{new_slide['rotation_deg']:.4f} 度，"
+                             "请按实际表面测点使用 workbench contact 修正")
         added = _metrics(changes)
         finger_peak = {"position_mm": 0.0, "rotation_deg": 0.0}
         for frame, bones in before.fingers[row].items():

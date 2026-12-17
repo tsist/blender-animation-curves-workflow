@@ -1,20 +1,41 @@
-# Animation Curves Workflow 0.9.0
+# Animation Curves Workflow 0.11.0
 
-在 Blender 5.3.0 中选一段动作，试出合适的节奏，再把结果保留为可编辑的关键帧。0.9.0 加入 **缓动与节奏** 面板。可以让手和道具沿原来的路径一起变速，也可以只调整一条曲线、复用转折或把拍点传给灯光和表情。
+在 Blender 5.3.0 中，调一段动作、查看手脚与道具的接触，再交付能独立播放的原生关键帧。可直接使用三维视图侧栏，也可用 Blender Python 或另装命令行处理整段动作。
 
-**Windows x64 · Blender 5.3.0 · GPL-3.0-or-later**　[发行页](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.9.0) · [缓动操作](animation_curves_workflow_addon/README-EASING.zh-CN.md) · [配套技能](skills/blender-animation-workflow/SKILL.md) · [变更记录](CHANGELOG.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+**Windows x64 · Blender 5.3.0 · GPL-3.0-or-later**　[快速调键](skills/blender-animation-workflow/references/quick-route.md) · [动作槽与接触](skills/blender-animation-workflow/references/workbench.md) · [缓动与节奏](animation_curves_workflow_addon/README-EASING.zh-CN.md) · [配套技能](skills/blender-animation-workflow/SKILL.md) · [版本记录](CHANGELOG.md)
 
-## 下载与安装
+## 从源码构建与安装
 
-| 文件 | 用途 |
+用 Git 和 Python 3.11 或更高版本构建当前提交的扩展与技能。脚本读取 Git 中的文件，忽略工作目录里的未提交改动。输出目录需要是新目录。
+
+```powershell
+git clone https://github.com/tsist/blender-animation-curves-workflow.git
+cd blender-animation-curves-workflow
+python -B scripts/build.py --output dist
+Get-FileHash dist/*.zip -Algorithm SHA256
+Get-Content dist/SHA256SUMS
+```
+
+| 输出 | 用法 |
 | --- | --- |
-| [animation-0.9.0.zip](https://github.com/tsist/blender-animation-curves-workflow/releases/download/v0.9.0/animation-0.9.0.zip) | Blender 离线扩展，含原生内核、姿态先验权重和完整插件源码 |
-| [blender-animation-workflow-skill-0.9.0.zip](https://github.com/tsist/blender-animation-curves-workflow/releases/download/v0.9.0/blender-animation-workflow-skill-0.9.0.zip) | 配套技能与八份参考文档，含缓动、拍点、五指摆姿和交接示例 |
-| [SHA256SUMS](https://github.com/tsist/blender-animation-curves-workflow/releases/download/v0.9.0/SHA256SUMS) | 两份压缩包的 SHA-256 校验值 |
+| `animation-0.11.0.zip` | 在 Blender「编辑 → 偏好设置」的扩展菜单选「从磁盘安装」，再启用动画曲线工作台。请先备份自定义内容，避免同时启用两份同名扩展。 |
+| `blender-animation-workflow-skill-0.11.0.zip` | 解压后将 `skills/blender-animation-workflow` 复制到代理的技能目录，如 `~/.agents/skills/`。内含技能主文档、代理配置和十份参考。 |
+| `SHA256SUMS` | 比对本次生成的两个压缩包，传输后再次核验。 |
 
-在 Blender 的「编辑 → 偏好设置」扩展菜单选择「从磁盘安装」，选择 `animation-0.9.0.zip` 并启用动画曲线工作台。已有同名扩展时，先备份自定义内容，避免同时启用两个版本。请使用上表的扩展包，GitHub 自动打包的整个仓库含其他目录。
+侧栏只需安装扩展。录屏需要 FFmpeg，可指定程序路径或通过 `ANIMATION_FFMPEG`、系统 `PATH` 提供。需要命令行时，另取支持 0.11.0 的 [blenderctl](https://github.com/tsist/blenderctl)，在其根目录执行 `python -B scripts/install_animation.py <扩展包路径>`，运行 `animation production` 时指定 `--release 0.11.0`。[旧版下载](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.9.0)仅供兼容旧工程。
 
-配套技能按需安装。解压技能包，将 `skills/blender-animation-workflow` 文件夹复制到代理的技能目录，例如 `~/.agents/skills/` 或 `~/.codex/skills/`。两个压缩包都不包含项目命令行 `blenderctl.ps1`，侧栏可单独使用。录屏时请明确指定 FFmpeg 路径，或通过 `ANIMATION_FFMPEG`、系统 `PATH` 提供。
+## 第一次试快速调键
+
+1. 在工作副本里给方块的 X 位置插三个键。第 1、13、25 帧分别设成 0、3、4，预览范围设为 1 到 25 帧。
+2. 只选中间键，在三维视图按 `N`，打开「A·动画 → 调键与运动轨迹 → 动画快速调节」。把强度设为 0.5，点「姿势推拉」旁的勾号。
+3. 第 13 帧的 X 应为 3.5。首尾仍为 0 和 4。点「恢复上一版」后复查中间键回到 3。[操作和 Python 示例](skills/blender-animation-workflow/references/quick-route.md)
+
+## 0.11.0 工作台
+
+- **16 项调键工具。** 默认显示补间、邻键混合、姿势推拉和时间偏移。可换位、收藏并配置快捷键。另有镜像、选择集、全局偏移和过冲。
+- **只改一次循环。** 按场景帧、非线性动画条带、动作槽和循环定位。遇到无法隔离的共享数据或同段手调冲突时停止，保留原动作和版本。
+- **接触与保形。** 可明确指定掌面、指腹、鞋跟和前掌的网格测点，区分握持、踩实、滚脚和主动滑动。握持和踩实按 1 毫米及 0.5° 检查，保形烘焙按世界位置 0.1 毫米及旋转 0.02° 检查。结果限于选定测点和采样时刻。
+- **运动轨迹与空间改道。** 优先计算当前帧前后各 24 帧，随后补齐选段，可中途取消。在工作副本中指定绕行方向和障碍，调整控制柄后重新求值。保留可编辑工程，在后台另存原生关键帧副本并核对参与的对象和图层。
 
 ## 第一次试缓动
 
@@ -37,14 +58,16 @@
 
 ```text
 animation_curves_workflow_addon/           Blender 5.3 插件完整源码
+  ├── workbench*.py                        分层编辑、调键、接触、轨迹、改道和原生副本
   ├── easing*.py                           缓动、预设、轨迹检查、握持保护、烘焙与预览面板
   ├── fullbody_pose/                       全身联动摆姿、脚底接地、五指接触和道具交接
   │   ├── _native/                         C99 求解内核源码、build_native.py、预编译 win64 DLL 与 MIT DAQP
   │   └── weights/pose_prior_v1.bin        1.84 MB 轻量残差 MLP 神经姿态先验权重
   ├── _ui_kit/                             统一侧栏布局、图标与 HUD 组件
   └── review_core/                         动作发现、状态读取与只读核验核心
-skills/blender-animation-workflow/         配套 AI 技能主文档与 8 份参考文档
-tests/                                     缓动预设和 Blender 动作回归测试
+skills/blender-animation-workflow/         配套 AI 技能主文档与 10 份参考文档
+scripts/build.py                           从 Git 提交构建扩展和技能包
+tests/                                     缓动、分层、精度和调键回归测试
 CHANGELOG.md                               版本演进记录
 LICENSE                                    GPL-3.0-or-later 完整许可文本
 THIRD_PARTY_NOTICES.md                     MIT DAQP 及 CMU Mocap / CC-BY-4.0 100STYLE 训练数据归属声明
@@ -52,11 +75,22 @@ THIRD_PARTY_NOTICES.md                     MIT DAQP 及 CMU Mocap / CC-BY-4.0 10
 
 ## 验证概况（Blender 5.3.0 Windows x64）
 
-### 缓动与节奏
+### 工作台回归
+
+`blender_workbench_layers.py` 使用三次循环、变化的权重和共用动作槽检查范围外运动及撤回。`blender_workbench_bake.py` 测试非米制场景中的位置与朝向上限。`blender_workbench_adjust.py` 分别用正、负强度调键，检查共用者和源动作。
+
+```powershell
+foreach ($case in 'layers', 'bake', 'adjust') {
+    blender --background --factory-startup --offline-mode --disable-autoexec --python-exit-code 1 --python "tests/blender_workbench_$case.py"
+    if ($LASTEXITCODE) { throw $case }
+}
+```
+
+### 缓动与节奏（0.9.0 实测）
 
 短圆筒递接样例中，调整递出与接手节奏后，保留 135 个原键并新增 87 个键。两版都在第 44–54 帧共同握持，按四分之一帧抽样测得最大腕部滑移约 0.084 毫米。插件检查已有动作的变化，不自动生成双人抓握。手部网格与筒身的距离另行测量，近景仍需核对指尖和筒沿。角色工程与素材未随包分发。
 
-在仓库根目录运行测试。第二条命令需要 Blender 5.3.0 可执行文件在系统搜索路径中，或替换为它的完整路径。
+在仓库根目录运行测试。Blender 测试需要 Blender 5.3.0 可执行文件在系统搜索路径中，或替换为它的完整路径。
 
 ```powershell
 python -B tests/test_animation_easing_presets.py

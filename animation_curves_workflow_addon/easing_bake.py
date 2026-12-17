@@ -1,6 +1,7 @@
 """Bake evaluated transforms to a separate, editable Blender 5.3 working copy."""
 
 from dataclasses import dataclass
+from bisect import bisect_right
 import math
 import struct
 
@@ -21,9 +22,9 @@ _BENDY_PROPERTIES = (
     "bbone_curveinx", "bbone_curveoutx", "bbone_curveinz", "bbone_curveoutz",
     "bbone_rollin", "bbone_rollout", "bbone_scalein", "bbone_scaleout", "bbone_easein", "bbone_easeout",
 )
-_MAX_FRAMES = 8192
+_MAX_FRAMES = 131072
 _MAX_TRANSFORMS = 300_000
-_MAX_REFINEMENTS = 4
+_MAX_REFINEMENTS = 10
 
 
 @dataclass
@@ -109,6 +110,118 @@ def _validate_object(context, obj, armature):
                         {**details, "modifier": modifier.name, "type": modifier.type})
 
 
+def _key_times(fc):
+    if fc.mute:
+        return set()
+    if fc.modifiers:
+        native.fail("UNSUPPORTED", "无法界定曲线修改器的子帧极值，请先转为原生键", {"path": fc.data_path})
+    times = {k.co.x for k in fc.keyframe_points} | {p.co.x for p in fc.sampled_points}
+    # Include narrow handle shoulders as well as native key times.
+    for left,right in zip(fc.keyframe_points, list(fc.keyframe_points)[1:]):
+        if left.interpolation == 'BEZIER':
+            # Solve y'(u)=0, then evaluate the matching Bézier x(u). A pair
+            # of opposite handles can conceal an excursion at the midpoint.
+            x0,y0=left.co
+            x1,y1=left.handle_right
+            x2,y2=right.handle_left
+            x3,y3=right.co
+            qa=-y0+3*y1-3*y2+y3
+            qb=2*(y0-2*y1+y2)
+            qc=y1-y0
+            disc=qb*qb-4*qa*qc
+            roots=[]
+            if abs(qa)>1e-15 and disc>=0:
+                roots=[(-qb+s*math.sqrt(disc))/(2*qa) for s in (-1,1)]
+            elif abs(qb)>1e-15:
+                roots=[-qc/qb]
+            for u in roots:
+                if 1e-5<u<1-1e-5:
+                    t=(1-u)**3*x0+3*(1-u)**2*u*x1+3*(1-u)*u*u*x2+u**3*x3
+                    if x0<t<x3:
+                        times.add(t)
+            for x in (left.handle_right.x, right.handle_left.x):
+                if 0 < min(x-left.co.x, right.co.x-x) < (right.co.x-left.co.x)*.08:
+                    times.add(x)
+    return times
+
+
+def _action_times(owner):
+    if not owner.action or not owner.action_slot:
+        return set()
+    result = set()
+    for layer in owner.action.layers:
+        for strip in layer.strips:
+            bag = strip.channelbag(owner.action_slot)
+            if bag:
+                for fc in bag.fcurves:
+                    result.update(_key_times(fc))
+    return result
+
+
+def _events(objects, start, end):
+    # Follow parents, constraint targets and driver variables to their native keys.
+    from .workbench_layers import _map
+    pending, seen, result = list(objects.values()), set(), set()
+    while pending:
+        item = pending.pop()
+        if item is None or item in seen:
+            continue
+        seen.add(item)
+        if isinstance(item,bpy.types.Object):
+            pending.append(item.parent)
+            for owner in [item] + (list(item.pose.bones) if item.pose else []):
+                for c in owner.constraints:
+                    if not c.mute:
+                        pending.append(getattr(c,"target",None))
+                        pending.append(getattr(c,"pole_target",None))
+                        pending.extend(getattr(x,"target",None) for x in getattr(c,"targets",()))
+        ad = getattr(item,"animation_data",None)
+        if not ad:
+            continue
+        for driver in ad.drivers:
+            for variable in driver.driver.variables:
+                pending.extend(x.id for x in variable.targets)
+        result.update(_action_times(ad))
+        if not ad.use_nla:
+            continue
+        for track in ad.nla_tracks:
+            if track.mute or (not track.is_solo and any(t.is_solo for t in ad.nla_tracks)):
+                continue
+            for strip in track.strips:
+                a,b = strip.frame_start,strip.frame_end
+                if strip.mute or a>end or b<start:
+                    continue
+                if strip.type!='CLIP' or strip.modifiers:
+                    native.fail("UNSUPPORTED","嵌套、过渡与条带修改器无法可靠定位所有子帧")
+                result.update([a,b,a+strip.blend_in,b-strip.blend_out])
+                for fc in strip.fcurves:
+                    result.update(_key_times(fc))
+                events = _action_times(strip)
+                if strip.use_animated_time:
+                    local,_ = _map(strip,{},a,b)
+                    sign = 1 if local(b)>local(a) else -1
+                    for t in events:
+                        if local(a)*sign <= t*sign <= local(b)*sign:
+                            l,r = a,b
+                            for _ in range(40):
+                                m = (l+r)/2
+                                if local(m)*sign < t*sign:
+                                    l=m
+                                else:
+                                    r=m
+                            result.add((l+r)/2)
+                else:
+                    x,y = strip.action_frame_start,strip.action_frame_end
+                    for i in range(math.ceil(strip.repeat)):
+                        base = a+i*(y-x)*strip.scale
+                        result.add(base)
+                        for t in events:
+                            k = base+strip.scale*((y-t) if strip.use_reverse else (t-x))
+                            if x<=t<=y and k<=b:
+                                result.add(k)
+    return {_frame_value(t) for t in result if start<=t<=end}
+
+
 def _participants(context, source):
     participants = {source.name: source}
     armature = source if source.type == "ARMATURE" else None
@@ -186,7 +299,7 @@ def _observe(context, objects, root, include_basis):
                 if include_basis:
                     bendy[key] = {prop: _components(getattr(bone, prop)) for prop in _BENDY_PROPERTIES}
                 for index in range(bone.bone.bbone_segments + 1):
-                    matrices[(*key, index)] = bone.bbone_segment_matrix(index, rest=False)
+                    matrices[(*key, index)] = world @ bone.matrix @ bone.bbone_segment_matrix(index, rest=False)
     return _Sample(basis, bendy, matrices, meshes)
 
 
@@ -311,6 +424,43 @@ def _write_curves(objects, bags, sampled, frames, baked_bones, tolerance):
         obj.update_tag()
 
 
+def _fit_handles(objects, bags, sampled, times, baked_bones, tolerance):
+    """Fit endpoint derivatives on each interval from evaluated quarter samples.
+
+    Avoid relying on very dense keys that Blender merges in FCurve.update().
+    All fitted curves are subsequently checked through the depsgraph.
+    """
+    for name, obj in objects.items():
+        receivers = [(None,obj)] + (list(obj.pose.bones.items()) if obj.pose else [])
+        for bone, receiver in receivers:
+            if bone is not None and bone not in baked_bones:
+                continue
+            key = name, bone
+            values, previous = {}, None
+            for t in sorted(set(times) | _probes(times)):
+                sample = sampled[t]
+                result, previous = _local_values(sample.basis[key], previous, tolerance, {"frame": t})
+                result.update(sample.bendy.get(key, {}))
+                values[t] = result
+            for prop, vector in values[times[0]].items():
+                path = receiver.path_from_id(prop) if bone else prop
+                for j in range(len(vector)):
+                    fc = bags[name].fcurves.find(path,index=j)
+                    if len(fc.keyframe_points) != len(times):
+                        native.fail("VALIDATION_FAILED", "原生曲线无法分辨过密的时间点")
+                    for k in fc.keyframe_points:
+                        k.interpolation = "BEZIER"
+                        k.handle_left_type = k.handle_right_type = "FREE"
+                    for i, (x, y) in enumerate(zip(times, times[1:])):
+                        a,b,c,d,e = [values[_frame_value(x+(y-x)*f/4)][prop][j] for f in range(5)]
+                        h = (y-x)/3
+                        fc.keyframe_points[i].handle_right=(x+h, a+(-25*a+48*b-36*c+16*d-3*e)/9)
+                        fc.keyframe_points[i+1].handle_left=(y-h, e+(-25*e+48*d-36*c+16*b-3*a)/9)
+                    fc.update()
+        obj.animation_data.action.update_tag()
+        obj.update_tag()
+
+
 def _compare(expected, actual):
     worst, subject = 0.0, None
     for key, matrix in expected.matrices.items():
@@ -330,6 +480,44 @@ def _compare(expected, actual):
             if error > worst:
                 worst, subject = error, (name, "网格")
     return worst, subject
+
+
+def _world_errors(expected, actual):
+    from .workbench import errors, mm
+    pos, angle, pos_key, angle_key = 0., 0., None, None
+    for key, mat in expected.matrices.items():
+        p, r = errors(mat, actual.matrices[key])
+        if p > pos:
+            pos, pos_key = p, key
+        if r > angle:
+            angle, angle_key = r, key
+    for name, (size, points) in expected.meshes.items():
+        count, observed = actual.meshes[name]
+        if count != size:
+            native.fail("VALIDATION_FAILED", "求值网格顶点数发生变化", {"object":name})
+        for i, (x, y) in enumerate(zip(points, observed)):
+            p = native.finite(math.dist(x, y) * mm())
+            if p > pos:
+                pos, pos_key = p, (name, "mesh_sample", i)
+    return pos, angle, pos_key, angle_key
+
+
+def _reduce_constants(bags):
+    removed = 0
+    for bag in bags.values():
+        for f in bag.fcurves:
+            keys = f.keyframe_points
+            if (len(keys) > 2 and all(k.co.y == keys[0].co.y for k in keys)
+                    and all(a.handle_right.y == b.handle_left.y == a.co.y for a,b in zip(keys,list(keys)[1:]))):
+                a, b = tuple(keys[0].co), tuple(keys[-1].co)
+                removed += len(keys)-2
+                keys.clear()
+                keys.add(2)
+                keys[0].co, keys[1].co = a, b
+                keys[0].interpolation = keys[1].interpolation = "LINEAR"
+                f.update()
+                f.id_data.update_tag()
+    return removed
 
 
 def _probes(frames):
@@ -360,6 +548,11 @@ def bake(context, request):
     if type(substeps) is not int or not 1 <= substeps <= 16 or not end > start:
         native.fail("INVALID_REQUEST", "起止帧必须递增，每帧子步数必须是 1 到 16 的整数")
     tolerance = _argument(request.get("tolerance", 0.001), "核验误差", 1e-6, 0.1)
+    position = _argument(request.get("position_mm", 0.1), "位置误差毫米", 1e-9, 0.1)
+    angle = _argument(request.get("angle_deg", 0.02), "朝向误差度", 1e-9, 0.02)
+    maximum = request.get("max_substeps", 128)
+    if type(maximum) is not int or not substeps <= maximum <= 1024:
+        native.fail("INVALID_REQUEST", "max_substeps 必须是介于初始步数和 1024 的整数")
     if (end - start) * substeps >= _MAX_FRAMES:
         native.fail("UNSUPPORTED", "取样范围太长，请分段烘焙")
     frames = sorted({start, end} | {
@@ -367,7 +560,9 @@ def bake(context, request):
         for index in range(math.ceil(start * substeps), math.floor(end * substeps) + 1)
     })
     sources = _participants(context, source)
-    bones = _bake_bones(source, request.get("bones"))
+    events = _events(sources,start,end)
+    frames = sorted(set(frames) | events)
+    bones = _bake_bones(source, request.get("bones") or None)
     units = len(sources) + (len(source.pose.bones) if source.pose else 0)
     scene = context.scene
     original_frame = scene.frame_current, scene.frame_subframe
@@ -386,30 +581,55 @@ def bake(context, request):
             observe_frames(set(frames) | _probes(frames))
             copies = _copy_objects(context, sources, name, owned)
             bags = {key: _new_action(obj, owned) for key, obj in copies.items()}
-            for round_index in range(_MAX_REFINEMENTS + 1):
-                _write_curves(copies, bags, sampled, frames, bones, tolerance)
-                probes = _probes(frames)
-                observed_frames = set(frames) | probes
+            trace, reduced, removed = [], False, 0
+            for round_index in range(_MAX_REFINEMENTS + 2):
+                observed_frames = set(frames) | _probes(frames) | {
+                    _frame_value(x+(y-x)*f/8) for x,y in zip(frames,frames[1:]) for f in (1,3,5,7)}
                 observe_frames(observed_frames)
-                frame_keys = set(frames)
-                refinements = set()
-                max_error = 0.0
+                if not reduced:
+                    _write_curves(copies, bags, sampled, frames, bones, tolerance)
+                    _fit_handles(copies, bags, sampled, frames, bones, tolerance)
+                frame_keys, refinements = set(frames), set()
+                max_error = peak_mm = peak_deg = 0.
+                pos_peak = rot_peak = None
                 for frame in sorted(observed_frames):
                     _time(scene, frame)
                     measured = _observe(context, copies, name, include_basis=False)
                     error, subject = _compare(sampled[frame], measured)
+                    p, r, pk, rk = _world_errors(sampled[frame], measured)
                     max_error = max(max_error, error)
-                    if error <= tolerance:
+                    if p > peak_mm:
+                        peak_mm, pos_peak = p, [frame, pk]
+                    if r > peak_deg:
+                        peak_deg, rot_peak = r, [frame, rk]
+                    if error <= tolerance and p <= position * 0.90 and r <= angle * 0.90:
                         continue
-                    if frame in frame_keys or round_index == _MAX_REFINEMENTS or not math.isfinite(error):
-                        native.fail("VALIDATION_FAILED", "烘焙副本的最终变换与源动作不一致，已撤回副本", {
-                            "frame": frame, "subject": subject, "error": error if math.isfinite(error) else None,
-                            "tolerance": tolerance,
-                        })
-                    refinements.add(frame)
-                if not refinements:
-                    break
-                frames = sorted(frame_keys | refinements)
+                    i = bisect_right(frames, frame)
+                    if not reduced and frame not in frame_keys and round_index < _MAX_REFINEMENTS:
+                        left, right = frames[i-1:i+1]
+                        mid = _frame_value((left + right)/2)
+                        if left < mid < right and (right-left)*maximum >= 2-1e-6:
+                            refinements.add(mid)
+                            continue
+                    if p <= position and r <= angle and error <= tolerance:
+                        continue
+                    native.fail("VALIDATION_FAILED", "烘焙副本超差，已撤回副本", {
+                        "frame": frame, "subject": pk if p > position else rk if r > angle else subject,
+                        "error": error if math.isfinite(error) else None, "tolerance": tolerance,
+                        "mm":p, "deg":r, "position_mm":position, "angle_deg":angle, "iterations":trace})
+                trace.append(dict(keys=len(frames), probes=len(observed_frames), peak_mm=peak_mm,
+                                  peak_deg=peak_deg, inserted=len(refinements), reduced=reduced))
+                if refinements:
+                    frames = sorted(frame_keys | refinements)
+                    continue
+                if not reduced and request.get("reduce", True):
+                    removed = _reduce_constants(bags)
+                    if removed:
+                        reduced = True
+                        continue
+                break
+            else:
+                native.fail("VALIDATION_FAILED", "加密未达到目标")
             result = copies[name]
             return {
                 "status": "baked", "message": "已生成可编辑的最终变换副本，并检查关键帧及子帧",
@@ -417,7 +637,11 @@ def bake(context, request):
                 "objects": {key: obj.name for key, obj in copies.items()},
                 "bones": sorted(bones), "start": start, "end": end, "substeps": substeps,
                 "sample_count": len(frames), "verification_count": len(observed_frames),
-                "refinements": round_index, "max_error": max_error, "tolerance": tolerance,
+                "refinements": sum(bool(row["inserted"]) for row in trace), "iterations": trace,
+                "peak_mm": peak_mm, "peak_deg": peak_deg, "position_peak": pos_peak, "angle_peak": rot_peak,
+                "samples": len(observed_frames), "source_events": sorted(events), "position_mm": position, "angle_deg": angle,
+                "unit_scale": scene.unit_settings.scale_length, "removed_constant_keys": removed,
+                 "max_error": max_error, "tolerance": tolerance,
             }
         finally:
             scene.frame_set(original_frame[0], subframe=original_frame[1])

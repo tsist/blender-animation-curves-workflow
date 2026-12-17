@@ -616,6 +616,72 @@ def _scene_range(scene):
     return float(scene.frame_start), float(scene.frame_end)
 
 
+class ACW_OT_strip_ease(bpy.types.Operator):
+    bl_idname = 'acw.strip_ease'
+    bl_label = '指定条带选段缓动'
+    bl_description = '在工作副本中按场景帧编辑一个槽的一次循环，沿用面板的保护帧'
+    bl_options = {'REGISTER','UNDO'}
+    track: StringProperty(name='轨道')
+    strip: StringProperty(name='条带')
+    path: StringProperty(name='数据路径',default='location')
+    index: IntProperty(name='分量索引',min=0)
+    cycle: IntProperty(name='第几次循环',min=1,default=1)
+    start: FloatProperty(name='场景起帧',precision=4)
+    end: FloatProperty(name='场景止帧',precision=4)
+    preset: EnumProperty(name='预设',items=_PRESET_ITEMS[:5],default='ease_in_out')
+    target: StringProperty(options={'HIDDEN'})
+    source: StringProperty(options={'HIDDEN'})
+    slot: StringProperty(options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls,context):
+        ad=getattr(context.active_object,'animation_data',None)
+        return bool(ad and ad.nla_tracks and not ad.use_tweak_mode)
+
+    def invoke(self,context,event):
+        item=context.active_object
+        settings=_settings(context.scene)
+        matches=[(t,s) for t in item.animation_data.nla_tracks for s in t.strips
+                 if s.select and s.type=='CLIP' and s.action_slot]
+        if len(matches)!=1:
+            self.report({'ERROR'},'请在非线性动画编辑器中只选择一条动作条带')
+            return {'CANCELLED'}
+        track,s=matches[0]
+        self.target,self.track,self.strip=item.name,track.name,s.name
+        self.source,self.slot=s.action.name,s.action_slot.identifier
+        self.start,self.end=((settings.frame_start,settings.frame_end) if settings.explicit_range
+                             else (s.frame_start,s.frame_start+(s.frame_end-s.frame_start)/max(s.repeat,1)))
+        if settings.preset in dict(list(easing_presets.BUILTINS.items())[:5]):
+            self.preset=settings.preset
+        return context.window_manager.invoke_props_dialog(self,width=390)
+
+    def draw(self,context):
+        ui=self.layout
+        ui.label(text=f'{self.target}  /  {self.track}  /  {self.strip}')
+        ui.label(text=f'{self.source}  /  {self.slot}')
+        for k in ('path','index','cycle','start','end','preset'):
+            ui.prop(self,k)
+        ui.label(text='确认后写入独立动作，请使用工作副本')
+
+    def execute(self,context):
+        from .workbench import apply
+        try:
+            if not context.active_object or context.active_object.name!=self.target:
+                raise ValueError('活动物体已变化')
+            if _SESSIONS.get(context.scene.as_pointer(),_Session()).active:
+                raise ValueError('请先完成或取消选段预览')
+            request=dict(command='ease',object=self.target,track=self.track,strip=self.strip,
+                         action=self.source,slot=self.slot,cycle=self.cycle,start=self.start,end=self.end,
+                         channels=[dict(path=self.path,index=self.index)],preset=self.preset,
+                         locks=[p.frame for p in _settings(context.scene).locks if self.start<=p.frame<=self.end])
+            report=apply(context,request)
+            self.report({'INFO'},'已生成 '+report['action'])
+            return {'FINISHED'}
+        except _UI_ERRORS as exc:
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+
+
 class ACW_OT_easing_bake(bpy.types.Operator):
     bl_idname = 'acw.easing_bake'
     bl_label = '烘焙复杂动画副本'
@@ -1040,6 +1106,8 @@ def _draw_advanced(layout, context, settings, session, shape):
     row = layout.row()
     row.enabled = not session.active
     row.operator(ACW_OT_easing_bake.bl_idname, icon='ACTION')
+    if not session.active and ACW_OT_strip_ease.poll(context):
+        layout.operator(ACW_OT_strip_ease.bl_idname,icon='NLA')
 
 
 def _draw_shape(layout, settings, session):
@@ -1168,7 +1236,7 @@ class ACW_PT_easing_viewport(_EasingPanel, bpy.types.Panel):
 _CLASSES = (
     ACW_PG_easing_lock, ACW_PG_easing_contact, ACW_PG_easing_turn, ACW_PG_easing_settings,
     ACW_OT_easing_command, ACW_OT_easing_commit, ACW_OT_easing_list, ACW_OT_easing_contact,
-    ACW_OT_easing_read_contacts, ACW_OT_easing_bake, ACW_OT_easing_pick_preset,
+    ACW_OT_easing_read_contacts, ACW_OT_strip_ease, ACW_OT_easing_bake, ACW_OT_easing_pick_preset,
     ACW_OT_easing_save_preset, ACW_OT_easing_import_presets, ACW_OT_easing_export_presets,
     ACW_PT_easing_graph, ACW_PT_easing_viewport,
 )

@@ -1,31 +1,45 @@
 ---
 name: blender-animation-workflow
-description: 使用动画曲线工作台在 Blender 中摆全身和五指姿态，处理指腹触物、包握、薄片侧捏、双手拿取与换手、接触区间和关键帧烘焙。也用于选段缓动、沿路径变速、动作预设、过冲弹跳、曲线和拍点复用、脚底踩实、简形 FK 角色、受管姿态、多人对手戏、音乐卡点、动作片段复用和视口预览。
+description: 使用 Blender 动画曲线工作台调节关键帧、保存选择集、镜像姿势、比较运动轨迹、绕开障碍，按场景时间修改指定 NLA 条带与动作槽，按段恢复或烘焙原生动作。也用于全身和五指摆姿、接触测量、双人递物、脚底踩实、选段缓动、路径调速、动作预设、过冲弹跳、音乐卡点、简形 FK 角色、动作片段复用与视口预览。
 metadata:
-  version: "0.9.0"
+  version: "0.11.0"
 ---
 
 # 动画曲线工作流
 
-本技能属于 [动画与模拟部门](https://github.com/tsist/blender-ai-workflow/blob/main/skills/blender-work-methodology/references/departments/animation.md)，负责把绑定好的角色或简形骨架做成节奏扎实、接触可信的动作表演，管理双人、灯光与多事件同步及音乐卡点，复用成熟动作片段，并输出原生实体视口预览交给下游。单独安装 Blender 扩展即可使用「A·动画」侧栏。完整工作区还可通过 `blenderctl.ps1 discover --product animation` 查询命令行入口。编辑前先保存独立工作副本。
+适用于 Windows x64 的 Blender 5.3.0 和动画曲线工作台 0.11.0。启用扩展后，在三维视图按 `N` 打开「A·动画」。先暂停播放，把需保留的手调姿态记在工作副本中，再切帧或取样。每次编辑前核对对象、骨骼、动作槽、关键帧和锁定范围。
 
-## 怎么做
+## 只安装扩展时怎么做
+
+| 要做的事 | 从哪里开始 | 改完检查什么 |
+|---|---|---|
+| 调整关键姿势、错帧或镜像 | 「调键与运动轨迹 → 动画快速调节」提供 16 项调键工具，另有选择集、镜像和全局偏移。[三键方块练习](references/quick-route.md) | 首尾、重拍、未选通道和对侧骨骼 |
+| 沿原路径变速或复用拍点 | 在曲线编辑器选键，打开「缓动与节奏」，预览后再确认。[选段缓动](references/easing.md) | 原有姿势、手柄和世界轨迹 |
+| 只改 NLA 条带的一次循环 | 退出调整模式，单选动作条带，在「缓动与节奏 → 转折、保护与烘焙」点「指定条带选段缓动」。[按场景帧编辑与恢复](references/workbench.md) | 目标槽、循环边界、锁帧与相邻循环 |
+| 让手或道具绕开障碍 | 在「调键与运动轨迹」选障碍网格，设方向与净距，点「空间改道」。移动球形控制柄后点「按柄重算」。[轨迹和空间改道](references/quick-route.md) | 对照原轨迹，复查近距离掠过、接住与松手 |
+| 摆姿、换手或踩实 | 先用「姿态」[摆全身、手指与道具](references/fullbody-pose.md)。需要量实际指腹、掌面或鞋底时，使用[接触测点](references/workbench.md) | 接触区间的间隙、穿入、滑移与交接连续性 |
+
+扩展自带 [Blender Python 入口](references/workbench.md)。用 `inspect` 查绑定，`check` 测接触，`contact` 联动调整，`restore` 按版本恢复。`bake` 在当前工程中生成烘焙对象。交付前保留可编辑工程，再在独立 Blender 后台进程中用 [`native` 导出原生副本](references/quick-route.md)，重新打开复核。
+
+## 已配置工作区时的可选命令
+
+命令行需另装支持动画工作台 0.11.0 的 [tsist/blenderctl](https://github.com/tsist/blenderctl) 和配套清单。扩展包与技能包均不含命令行。先核对 `animation.workbench`、`animation.easing` 和 `animation.live`，提交[方块预览请求](references/easing.md)时显式指定 `--release 0.11.0`。下文其余 `animation …` 子命令与 `production.run` 仅用于实际提供这些入口的工作区。
 
 ### 1. 准备副本并摸清工程
 
 在 `work/audit/<批次名>/` 下建好独立的作业目录，复制一份私有工作副本再开工。保留原文件当对照，改坏了随时退回。
 
-在工程副本中核对角色、动作、动作槽和现有事件。工作区提供公共命令行时，可以先查询入口。
+在工程副本中核对角色、动作、动作槽和现有事件。在提供 `discover` 的工作区，可以先查询入口。
 
 ```powershell
 $ctl = './blenderctl.ps1'
-& $ctl discover --product animation
+& $ctl discover --product animation --edition 0.11.0 --actions
 & $ctl animation --help
 ```
 
 需要保留还没打键的手工姿态时，先另存一个检查点副本再跑编辑。编辑前把目标对象、骨骼、轴向、帧号和锁定范围写进审阅计划，核对差异符合预期再应用。
 
-已有 C94 原控件或游戏角色的普通原生 FK 骨架时，外部 FBX、左肩辅助、ROM、原生三拍与脚跟候选先走 `rigging-workflow phase3`。自有窗口内的手调写键后按最新状态指纹取快照，继续写键时显式绑定 Action、Slot 及工作副本 SHA。[已有角色的接片、摆姿和现场续作](https://github.com/tsist/blender-rigging-workflow/blob/main/skills/blender-rigging/references/rigging-posing-win53.md)
+接手已有角色时，先按[全身摆姿与骨架校准](references/fullbody-pose.md)确认可编辑的控制骨骼。遇到未打键的现场姿态，按[工作台的手调交接步骤](references/workbench.md)保留当前值。后续写键前重新核对动作、槽和工作副本。
 
 ### 2. 创建简形 FK 角色并编辑受管姿态
 
@@ -84,24 +98,24 @@ $ctl = './blenderctl.ps1'
 
 录完读取作业报告，确认已编码帧数完整、零缺帧、编码器已回收，再亲自打开视频看一遍节奏、滑步与穿插。细则见 [原生实体视口录屏](references/native-preview.md)。
 
-## Blender 5.3 表演修正与转换
+## Blender 5.3 表演修正与转换（可选工作区）
 
 先用 `discover --product animation` 核对本机入口。公共 `production.run` 的 `domain` 设为 `animation`。局部表演默认用 `correction` 新建独立 NLA 修正层。点名已有层可追加键，`layer_state` 调权重和静音。直接改底层只用明确的 `slot` 请求，提供对象、Action 名、Slot identifier 和受保护帧。受管 NLA 底层另传确切 `base_track`，操作帧使用 Action 本地帧，也可点名普通 PoseBone 的原生位移、旋转和缩放通道。其他 Slot 与同槽共用者维持原绑定。
 
 `transfer` 逐帧读源世界矩阵，可带目标帧偏移，回执对照目标矩阵误差。`rotate` 隔离目标 Action 后转换旋转表示，长弧画面用含子帧的数值检查。无法安全保留任意 NLA、共享对象、线性旋转外推或半组四元数底层时会返回冲突。不同源工程可同批并行。同一工程的修正、转换有顺序时，显式接前项工作副本。冷开核对修正层静音后底层恢复、范围外姿态及邻 Slot。
 
-使用 `animation production --file <绝对工程> --expected-sha256 <源指纹> --manifest <操作JSON>` 可提交候选作业。该命令与 `production.run` 共用后台作业、源文件保护和回执。目标曲线用精确的 `path` 和 `index` 指定，回执会列出与驱动重叠的地址。对 Rigify 生成的驱动骨骼，在绑定侧查对应的可编辑控制器。
+使用 `animation production --release 0.11.0 --file <绝对工程> --expected-sha256 <源指纹> --manifest <操作JSON>` 可提交候选作业。目标曲线用精确的 `path` 和 `index` 指定，回执会列出与驱动重叠的地址。遇到驱动骨骼，在绑定侧查对应的可编辑控制器。
 
 - `correction` 可设 `blend_type: "COMBINE"`。常用位移按增量填写，多分量旋转和缩放遵循 Blender 原生 NLA Combine 规则。每条曲线可设 `interpolation: "BEZIER"`，现有请求默认仍为 `LINEAR`。骨骼标量属性使用 `pose.bones["upper_arm_parent.L"]["IK_FK"]` 和 `index: 0`，自定义属性的中性值以原生属性默认值为准。
 - `graph` 点名对象和动作槽中的既有 `channels`。工具可选 `euler_filter`、`gaussian_smooth`、`butterworth_smooth`、`decimate` 或 `stepped`。`stepped` 的 `frame_step` 默认是 2。处理前后的 Action 可在候选中做对照。
 - `pose` 以骨名限定 `breakdown`、`push`、`relax` 或 `mirror_paste`。镜像需在 `options.source_bones` 单独指定来源骨骼。`motion_paths` 按选定骨骼生成或清除原生轨迹缓存。
 - `pose_asset` 用 `capture` 生成 Asset Browser 的本地 Action 位姿资产，再用 `apply` 从同工程的 `asset_name` 取姿，并在指定帧写入选定骨骼。需要从其他工程复用时，先在 Asset Browser 追加对应 Action。
 
-### 选段缓动、动作预设与节奏复用（插件 0.9.0）
+## 选段缓动、动作预设与节奏复用
 
-从曲线编辑器或三维视图的「A·动画 → 缓动与节奏」进入。默认沿原路径变速，保留原有关键姿势。递接道具时先标记双方的握持区间，核对世界轨迹、手指和道具，最后看同机位视频。工作区具备动画命令行时查 `blenderctl.ps1 discover --product animation --edition 0.9.0 --action animation.easing`。先在工作副本预览，确认后再写入独立动作。见 [缓动、拍点与烘焙操作](references/easing.md)。
+从曲线编辑器或三维视图的「A·动画 → 缓动与节奏」进入。默认沿原路径变速，保留原有关键姿势。递接道具时先标记双方的握持区间，核对世界轨迹、手指和道具，最后看同机位视频。若原动作已经滑手，先按实际表面测点修正，再试调速。见 [缓动、拍点与烘焙操作](references/easing.md)。
 
-### 全身摆姿、五指接触与道具交接
+## 全身摆姿、五指接触与道具交接
 
 1. 在「A·动画 → 姿态」点击「启动全身联动摆姿」。`M` 切换人偶和控制柄，`F` 固定或释放本帧的部位位置，`Shift+F` 锁定或解锁变换通道，`K` 插键。脚底支撑模式在侧栏分左右脚设置。按 `Ctrl` 拖动或开启「表面触碰」可以选取静物表面。松手后再检查实际指腹位置。
 2. 拿道具时，在「五指摆姿与表面接触」选择手侧和握法，拾取道具并沿柄或薄边拖动。「锁定手指」保留已贴稳的手指，再按一次可解锁。**5 毫米薄片侧捏需要手调**。转到能看清薄边的角度，用「只调整一根手指」修正夹持另一侧的指腹。
@@ -117,7 +131,7 @@ $ctl = './blenderctl.ps1'
 - **可播放的原生预览视频**：附上 1080p 录屏路径、显示模式、帧数和人工目视核对范围；单角色动作直接交用户做**动作预览审看**，镜头或成片并入分镜预演或粗剪。
 - **问题回流路径**：节奏飘、滑步或手指穿插留在动画环节修；正常姿态下破面或控制器锁死退回绑定部门。
 
-## 例子：给双人对手戏做音乐卡点改时并出预览
+## 工作区示例 · 给双人对手戏做音乐卡点改时并出预览
 
 接到任务：「把双人交锋副本 `work/duel/duel_base.blend` 的接触帧从 66 帧对齐到 120 BPM 的第 5 拍，同步带动接触主灯，并输出白模对象色预览给导演确认。」
 
@@ -130,6 +144,8 @@ $ctl = './blenderctl.ps1'
 
 ## 参考
 
+- [快速调键、选择集、运动轨迹和空间改道](references/quick-route.md)
+- [Python 入口、分层、接触检查与分段恢复](references/workbench.md)
 - [选段缓动、拍点与独立副本](references/easing.md)
 - [全身摆姿、手部接触与道具交接](references/fullbody-pose.md)
 - [角色姿态与支撑](references/pose-and-support.md)
@@ -137,5 +153,4 @@ $ctl = './blenderctl.ps1'
 - [多事件工程与完整片段](references/project-and-clip-events.md)
 - [动作素材复用](references/clip-reuse.md)
 - [原生实体视口录屏](references/native-preview.md)
-- [已有 C94 与原生 FK 的身体表演](https://github.com/tsist/blender-rigging-workflow/blob/main/skills/blender-rigging/references/rigging-posing-win53.md)
 - [参考文档与证据索引](references/sources.md)
