@@ -4,6 +4,25 @@
 
 **Windows x64 · Blender 5.3.0 · GPL-3.0-or-later**　[快速调键](skills/blender-animation-workflow/references/quick-route.md) · [动作槽与接触](skills/blender-animation-workflow/references/workbench.md) · [缓动与节奏](animation_curves_workflow_addon/README-EASING.zh-CN.md) · [配套技能](skills/blender-animation-workflow/SKILL.md) · [版本记录](CHANGELOG.md)
 
+## Linux x86-64 本机构建
+
+在 Linux x86-64 使用 Python 3.11+、Git 和 GCC 兼容 C 编译器执行
+`python3 scripts/build.py --linux-x64 --output /path/to/new/dist`。此命令从 Git HEAD
+同时取得扩展与求解器源码，生成带本地 ELF 的 `animation-linux-x64-0.11.0.zip`
+及 SHA-256 清单；原版 Windows 包构建命令不变。使用目标 Linux 发行版构建可让
+求解器与该环境的 glibc 匹配。
+
+先校验 ZIP，在 Blender 5.3.0 的独立配置中从磁盘安装并启用。下面的测试从
+已启用扩展调用原生后端，明确拒绝 NumPy 回退，再比较原生与回退的简化骨架求解：
+
+```sh
+blender --background --offline-mode --disable-autoexec --python-exit-code 1 \
+  --python tests/blender_linux_fbik.py
+```
+
+此检查覆盖安装、求解器动态库和骨架求解；录屏、其他 GUI 工作流和跨发行版
+ABI 未作为此 Linux 包的验收项。
+
 ## 从源码构建与安装
 
 用 Git 和 Python 3.11 或更高版本构建当前提交的扩展与技能。脚本读取 Git 中的文件，忽略工作目录里的未提交改动。输出目录需要是新目录。
