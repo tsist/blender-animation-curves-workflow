@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.12.0 (2026-12-23)
+
+### 新增
+- 新增「A·动画 → 重心与支撑」轻量侧栏面板（`ACW_PT_balance_current`）与四个操作：`acw.balance_measure`、`acw.balance_load_analysis`、`acw.balance_jump_issue`、`acw.balance_clear`，支持当前帧检测、只读载入 `analysis.json` 缓存、疑点帧前后跳转与显式过期提示。
+- 新增 `balance/` 核心求解与批处理模块（`mass`、`support`、`trend`、`contacts`、`multicontact`、`loads`、`terrain`、`flight`、`spin`、`analyze`、`batch`、`writeback`、`api`、`buoy_draw`、`c94`、`capture`、`sample`、`validate_layer`），在无 `scipy` 的 Blender 5.3 内置 Python 中自动回退纯 NumPy 两阶段单纯形求解器。
+- `production_operations.apply` 新增 `op="balance"`（`animation.balance.v1`）分发，支持 `inspect`、`refine`（独立 `COMBINE` 层、受边界约束二次规划精修、`reuse` 局部修订窗外曲线精确保留）、`compose` 与 `verify`。
+- 新增配套技能参考 `skills/blender-animation-workflow/references/balance.md`，并更新 `SKILL.md` 与 `agents/openai.yaml` 至 `0.12.0`。
+- 新增零外部素材测试 `tests/test_balance_core.py` 与 `tests/blender_balance_ui.py`。
+
+### 独立化与兼容性
+- `balance/c94.py` 增加内置 `probe`/`skins` 回退，无外部动捕依赖即可独立加载运行。
+- 保持 `0.11.0` 所有工作台、缓动、全身/五指摆姿与录屏功能不变；`recording_core.py` 不含任何本机私有路径。
+
 ## v0.11.0 (2026-12-18)
 
 - 新增动画快速调节面板和 16 项调键工具，可配置收藏与键位。增加多目标分段取样、轨迹对照、空间路径控制柄及原生副本导出。

@@ -1,4 +1,4 @@
 interface:
   display_name: "Blender 动画工作流"
-  short_description: "快速调键、NLA 分段缓动、轨迹绕障、全身与五指摆姿、道具交接和脚底接触检查"
+  short_description: "快速调键、重心支撑与动态平衡、NLA 分段缓动、轨迹绕障、全身与五指摆姿、道具交接和脚底接触检查"
   default_prompt: "用 $blender-animation-workflow 在工作副本上调整动作。先核对动作槽和锁帧，保留原动作并对照轨迹。持物或落脚镜头按指腹、掌面或鞋底测点检查接触。交付前重新打开副本核对动作。"

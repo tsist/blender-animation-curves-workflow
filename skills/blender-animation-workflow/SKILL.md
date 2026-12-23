@@ -1,13 +1,13 @@
 ---
 name: blender-animation-workflow
-description: 使用 Blender 动画曲线工作台调节关键帧、保存选择集、镜像姿势、比较运动轨迹、绕开障碍，按场景时间修改指定 NLA 条带与动作槽，按段恢复或烘焙原生动作。也用于全身和五指摆姿、接触测量、双人递物、脚底踩实、选段缓动、路径调速、动作预设、过冲弹跳、音乐卡点、简形 FK 角色、动作片段复用与视口预览。
+description: 使用 Blender 动画曲线工作台调节关键帧、保存选择集、镜像姿势、比较运动轨迹、绕开障碍，按场景时间修改指定 NLA 条带与动作槽，按段恢复或烘焙原生动作。也用于 C94 重心与动态平衡检测、多点支撑、腾空与转体、全身和五指摆姿、接触测量、双人递物、脚底踩实、选段缓动、路径调速、动作预设、过冲弹跳、音乐卡点、简形 FK 角色、动作片段复用与视口预览。
 metadata:
-  version: "0.11.0"
+  version: "0.12.0"
 ---
 
 # 动画曲线工作流
 
-适用于 Windows x64 的 Blender 5.3.0 和动画曲线工作台 0.11.0。启用扩展后，在三维视图按 `N` 打开「A·动画」。先暂停播放，把需保留的手调姿态记在工作副本中，再切帧或取样。每次编辑前核对对象、骨骼、动作槽、关键帧和锁定范围。
+适用于 Windows x64 的 Blender 5.3.0 和动画曲线工作台 0.12.0。启用扩展后，在三维视图按 `N` 打开「A·动画」。先暂停播放，把需保留的手调姿态记在工作副本中，再切帧或取样。每次编辑前核对对象、骨骼、动作槽、关键帧和锁定范围。
 
 ## 只安装扩展时怎么做
 
@@ -18,6 +18,7 @@ metadata:
 | 只改 NLA 条带的一次循环 | 退出调整模式，单选动作条带，在「缓动与节奏 → 转折、保护与烘焙」点「指定条带选段缓动」。[按场景帧编辑与恢复](references/workbench.md) | 目标槽、循环边界、锁帧与相邻循环 |
 | 让手或道具绕开障碍 | 在「调键与运动轨迹」选障碍网格，设方向与净距，点「空间改道」。移动球形控制柄后点「按柄重算」。[轨迹和空间改道](references/quick-route.md) | 对照原轨迹，复查近距离掠过、接住与松手 |
 | 摆姿、换手或踩实 | 先用「姿态」[摆全身、手指与道具](references/fullbody-pose.md)。需要量实际指腹、掌面或鞋底时，使用[接触测点](references/workbench.md) | 接触区间的间隙、穿入、滑移与交接连续性 |
+| 检查重心、支撑与动态平衡 | 在「重心与支撑」检测当前帧或载入 `analysis.json` 缓存跳转到疑点帧。[重心与动态平衡](references/balance.md) | 质心投影、支撑凸包、过期提示与腾空/跨面状态 |
 
 扩展自带 [Blender Python 入口](references/workbench.md)。用 `inspect` 查绑定，`check` 测接触，`contact` 联动调整，`restore` 按版本恢复。`bake` 在当前工程中生成烘焙对象。交付前保留可编辑工程，再在独立 Blender 后台进程中用 [`native` 导出原生副本](references/quick-route.md)，重新打开复核。
 
@@ -148,6 +149,7 @@ $ctl = './blenderctl.ps1'
 - [Python 入口、分层、接触检查与分段恢复](references/workbench.md)
 - [选段缓动、拍点与独立副本](references/easing.md)
 - [全身摆姿、手部接触与道具交接](references/fullbody-pose.md)
+- [重心浮标、多点支撑与动态平衡](references/balance.md)
 - [角色姿态与支撑](references/pose-and-support.md)
 - [双人灯光事件与音乐卡点](references/events-and-cues.md)
 - [多事件工程与完整片段](references/project-and-clip-events.md)

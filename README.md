@@ -1,8 +1,8 @@
-# Animation Curves Workflow 0.11.0
+# Animation Curves Workflow 0.12.0
 
 在 Blender 5.3.0 中，调一段动作、查看手脚与道具的接触，再交付能独立播放的原生关键帧。可直接使用三维视图侧栏，也可用 Blender Python 或另装命令行处理整段动作。
 
-**Windows x64 · Blender 5.3.0 · GPL-3.0-or-later**　[快速调键](skills/blender-animation-workflow/references/quick-route.md) · [动作槽与接触](skills/blender-animation-workflow/references/workbench.md) · [缓动与节奏](animation_curves_workflow_addon/README-EASING.zh-CN.md) · [配套技能](skills/blender-animation-workflow/SKILL.md) · [版本记录](CHANGELOG.md)
+**Windows x64 · Blender 5.3.0 · GPL-3.0-or-later**　[重心与动态平衡](skills/blender-animation-workflow/references/balance.md) · [快速调键](skills/blender-animation-workflow/references/quick-route.md) · [动作槽与接触](skills/blender-animation-workflow/references/workbench.md) · [缓动与节奏](animation_curves_workflow_addon/README-EASING.zh-CN.md) · [配套技能](skills/blender-animation-workflow/SKILL.md) · [版本记录](CHANGELOG.md)
 
 ## 从源码构建与安装
 
@@ -18,8 +18,8 @@ Get-Content dist/SHA256SUMS
 
 | 输出 | 用法 |
 | --- | --- |
-| `animation-0.11.0.zip` | 在 Blender「编辑 → 偏好设置」的扩展菜单选「从磁盘安装」，再启用动画曲线工作台。请先备份自定义内容，避免同时启用两份同名扩展。 |
-| `blender-animation-workflow-skill-0.11.0.zip` | 解压后将 `skills/blender-animation-workflow` 复制到代理的技能目录，如 `~/.agents/skills/`。内含技能主文档、代理配置和十份参考。 |
+| `animation-0.12.0.zip` | 在 Blender「编辑 → 偏好设置」的扩展菜单选「从磁盘安装」，再启用动画曲线工作台。请先备份自定义内容，避免同时启用两份同名扩展。 |
+| `blender-animation-workflow-skill-0.12.0.zip` | 解压后将 `skills/blender-animation-workflow` 复制到代理的技能目录，如 `~/.agents/skills/`。内含技能主文档、代理配置和十一份参考。 |
 | `SHA256SUMS` | 比对本次生成的两个压缩包，传输后再次核验。 |
 
 侧栏只需安装扩展。录屏需要 FFmpeg，可指定程序路径或通过 `ANIMATION_FFMPEG`、系统 `PATH` 提供。需要命令行时，另取支持 0.11.0 的 [blenderctl](https://github.com/tsist/blenderctl)，在其根目录执行 `python -B scripts/install_animation.py <扩展包路径>`，运行 `animation production` 时指定 `--release 0.11.0`。[旧版下载](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.9.0)仅供兼容旧工程。
@@ -29,6 +29,13 @@ Get-Content dist/SHA256SUMS
 1. 在工作副本里给方块的 X 位置插三个键。第 1、13、25 帧分别设成 0、3、4，预览范围设为 1 到 25 帧。
 2. 只选中间键，在三维视图按 `N`，打开「A·动画 → 调键与运动轨迹 → 动画快速调节」。把强度设为 0.5，点「姿势推拉」旁的勾号。
 3. 第 13 帧的 X 应为 3.5。首尾仍为 0 和 4。点「恢复上一版」后复查中间键回到 3。[操作和 Python 示例](skills/blender-animation-workflow/references/quick-route.md)
+
+## 0.12.0 重心与动态平衡
+
+- **「重心与支撑」侧栏与浮标辅助。** 新增 `acw.balance_measure`、`acw.balance_load_analysis`、`acw.balance_jump_issue` 与 `acw.balance_clear` 四个操作和 `ACW_PT_balance_current` 面板。支持单帧指定承重足检测、只读载入 `analysis.json` 缓存并按疑点帧跳转、区分质心/投影/支撑凸包/腾空/跨平面状态，以及在角色姿态、动画或支撑面变动后显式提示读数过期（不因移动相机或灯光触发过期）。
+- **纯 NumPy 求解回退与零外部依赖。** `balance/core` 覆盖分段质心、支撑凸包、外推质心 `xcom`、多支点静力区间、坡阶地形、持物载荷、空中抛物线/悬停风格与角动量转体拟合。缺乏 `scipy` 时自动回退到纯 NumPy 两阶段单纯形求解器，可直接运行于 Blender 5.3 内置 Python。
+- **统一 `op=balance` 接口（`animation.balance.v1`）。** `production_operations.apply` 新增 `balance` 分支，完整支持 `inspect`、`refine`（独立 `COMBINE` 层、受边界约束的二次规划重心精修与局部修订 `reuse`）、`compose` 与 `verify` 契约校验和执行调度。
+- **独立运行解耦。** `balance/c94.py` 剥离了外部骨架探测依赖，无 `video_mocap_rig` 模块时使用内置等效实现。
 
 ## 0.11.0 工作台
 
@@ -58,6 +65,7 @@ Get-Content dist/SHA256SUMS
 
 ```text
 animation_curves_workflow_addon/           Blender 5.3 插件完整源码
+  ├── balance_ui.py & balance/             C94 重心浮标、多点支撑、动态平衡与 op=balance 接口
   ├── workbench*.py                        分层编辑、调键、接触、轨迹、改道和原生副本
   ├── easing*.py                           缓动、预设、轨迹检查、握持保护、烘焙与预览面板
   ├── fullbody_pose/                       全身联动摆姿、脚底接地、五指接触和道具交接
@@ -65,9 +73,9 @@ animation_curves_workflow_addon/           Blender 5.3 插件完整源码
   │   └── weights/pose_prior_v1.bin        1.84 MB 轻量残差 MLP 神经姿态先验权重
   ├── _ui_kit/                             统一侧栏布局、图标与 HUD 组件
   └── review_core/                         动作发现、状态读取与只读核验核心
-skills/blender-animation-workflow/         配套 AI 技能主文档与 10 份参考文档
+skills/blender-animation-workflow/         配套 AI 技能主文档与 11 份参考文档
 scripts/build.py                           从 Git 提交构建扩展和技能包
-tests/                                     缓动、分层、精度和调键回归测试
+tests/                                     缓动、分层、精度、调键与重心动态平衡回归测试
 CHANGELOG.md                               版本演进记录
 LICENSE                                    GPL-3.0-or-later 完整许可文本
 THIRD_PARTY_NOTICES.md                     MIT DAQP 及 CMU Mocap / CC-BY-4.0 100STYLE 训练数据归属声明

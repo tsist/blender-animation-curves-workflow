@@ -12,9 +12,12 @@ def _object(context, name):
     return obj
 
 
-def apply(context, request):
+def apply(context, request, *, balance_context=None):
     if not isinstance(request, dict):
         native.fail('INVALID_REQUEST', 'Animation production request must be an object')
+    if request.get('op') == 'balance':
+        from .balance import api as balance_api
+        return balance_api.apply(context, request, balance_context=balance_context)
     if request.get('op') == 'workbench':
         from . import workbench
         return workbench.apply(context, request)
