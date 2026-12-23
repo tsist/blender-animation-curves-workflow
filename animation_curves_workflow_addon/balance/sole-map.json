@@ -1,7 +1,7 @@
 {
   "schema": "balance.sole.1",
   "source_sha256": "25a036114d0e6122816e46964a417667ad44e2c853c21e0db3f90ed73420e2d7",
-  "calibration_sha256": "1daa207256e93d1c08da0b5b65ee7374aa852f44c2a926cd583346317ece6e9d",
+  "calibration_sha256": "a4d04ad94330d524fb71279b928a5629d7dc03518002ab3dc412abf810ba70cd",
   "split_positions": [
     0.525,
     1.13

@@ -1,4 +1,4 @@
-# Animation Curves Workflow 0.12.0
+# Animation Curves Workflow 0.12.1
 
 在 Blender 5.3.0 中，调一段动作、查看手脚与道具的接触，再交付能独立播放的原生关键帧。可直接使用三维视图侧栏，也可用 Blender Python 或另装命令行处理整段动作。
 
@@ -18,8 +18,8 @@ Get-Content dist/SHA256SUMS
 
 | 输出 | 用法 |
 | --- | --- |
-| `animation-0.12.0.zip` | 在 Blender「编辑 → 偏好设置」的扩展菜单选「从磁盘安装」，再启用动画曲线工作台。请先备份自定义内容，避免同时启用两份同名扩展。 |
-| `blender-animation-workflow-skill-0.12.0.zip` | 解压后将 `skills/blender-animation-workflow` 复制到代理的技能目录，如 `~/.agents/skills/`。内含技能主文档、代理配置和十一份参考。 |
+| `animation-0.12.1.zip` | 在 Blender「编辑 → 偏好设置」的扩展菜单选「从磁盘安装」，再启用动画曲线工作台。请先备份自定义内容，避免同时启用两份同名扩展。 |
+| `blender-animation-workflow-skill-0.12.1.zip` | 解压后将 `skills/blender-animation-workflow` 复制到代理的技能目录，如 `~/.agents/skills/`。内含技能主文档、代理配置和十一份参考。 |
 | `SHA256SUMS` | 比对本次生成的两个压缩包，传输后再次核验。 |
 
 侧栏只需安装扩展。录屏需要 FFmpeg，可指定程序路径或通过 `ANIMATION_FFMPEG`、系统 `PATH` 提供。需要命令行时，另取支持 0.11.0 的 [blenderctl](https://github.com/tsist/blenderctl)，在其根目录执行 `python -B scripts/install_animation.py <扩展包路径>`，运行 `animation production` 时指定 `--release 0.11.0`。[旧版下载](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.9.0)仅供兼容旧工程。
@@ -30,7 +30,7 @@ Get-Content dist/SHA256SUMS
 2. 只选中间键，在三维视图按 `N`，打开「A·动画 → 调键与运动轨迹 → 动画快速调节」。把强度设为 0.5，点「姿势推拉」旁的勾号。
 3. 第 13 帧的 X 应为 3.5。首尾仍为 0 和 4。点「恢复上一版」后复查中间键回到 3。[操作和 Python 示例](skills/blender-animation-workflow/references/quick-route.md)
 
-## 0.12.0 重心与动态平衡
+## 0.12.1 重心与动态平衡
 
 - **「重心与支撑」侧栏与浮标辅助。** 新增 `acw.balance_measure`、`acw.balance_load_analysis`、`acw.balance_jump_issue` 与 `acw.balance_clear` 四个操作和 `ACW_PT_balance_current` 面板。支持单帧指定承重足检测、只读载入 `analysis.json` 缓存并按疑点帧跳转、区分质心/投影/支撑凸包/腾空/跨平面状态，以及在角色姿态、动画或支撑面变动后显式提示读数过期（不因移动相机或灯光触发过期）。
 - **纯 NumPy 求解回退与零外部依赖。** `balance/core` 覆盖分段质心、支撑凸包、外推质心 `xcom`、多支点静力区间、坡阶地形、持物载荷、空中抛物线/悬停风格与角动量转体拟合。缺乏 `scipy` 时自动回退到纯 NumPy 两阶段单纯形求解器，可直接运行于 Blender 5.3 内置 Python。

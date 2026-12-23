@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.1 (2026-12-23)
+
+### 修复
+- 修复 `scripts/build.py` 使用 `git archive` 按 LF 换行打包 `balance/calibration.json` 后，与 `balance/sole-map.json` 内原 CRLF 字节摘要不一致导致的 `unexpected sole map or calibration` 错误。`balance/capture.py` 现兼容原始、LF 与 CRLF 三种规范化摘要，`sole-map.json` 同步更新为 LF 规范摘要，并补充 `test_calibration_sole_map_line_ending_invariance` 回归测试。
+
 ## v0.12.0 (2026-12-23)
 
 ### 新增

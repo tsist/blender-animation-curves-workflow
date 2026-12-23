@@ -41,8 +41,12 @@ def sole_indices(skin,spec=None):
     if spec and spec.get('sole_map_sha256'):
         path=STAGE/'sole-map.json'
         mapping=read(path)
+        cal_raw=Path(spec['calibration']).read_bytes()
+        cal_lf=cal_raw.replace(b'\r\n',b'\n')
+        cal_crlf=cal_lf.replace(b'\n',b'\r\n')
+        cal_hashes={hashlib.sha256(b).hexdigest() for b in (cal_raw,cal_lf,cal_crlf)}
         if (sha(path)!=spec['sole_map_sha256'] or mapping['schema']!='balance.sole.1' or
-            mapping['calibration_sha256']!=sha(spec['calibration']) or set(mapping['regions'])!=set(ids)):
+            mapping['calibration_sha256'] not in cal_hashes or set(mapping['regions'])!=set(ids)):
             raise ValueError('unexpected sole map or calibration')
         # Repartition exactly the same vertices on each foot. No new surface samples.
         def members(bins,side):

@@ -1,6 +1,6 @@
 # 重心浮标、多点支撑与动态平衡
 
-适用于 Windows x64 上的 Blender 5.3.0 与动画曲线工作台 0.12.0。模块在缺少 `scipy` 的 Blender 内置 Python 中会自动回退到纯 NumPy 两阶段单纯形求解器，无额外第三方依赖。
+适用于 Windows x64 上的 Blender 5.3.0 与动画曲线工作台 0.12.1。模块在缺少 `scipy` 的 Blender 内置 Python 中会自动回退到纯 NumPy 两阶段单纯形求解器，无额外第三方依赖。
 
 ## 侧栏操作（`A·动画 → 重心与支撑`）
 

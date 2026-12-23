@@ -1,9 +1,9 @@
 """Animation Curves Workflow."""
 bl_info = {'name': '动画曲线工作台', 'author': 'Blender AI',
-           'version': (0, 12, 0), 'blender': (5, 3, 0),
+           'version': (0, 12, 1), 'blender': (5, 3, 0),
            'location': '三维视图 > 侧栏 > A·动画',
            'category': 'Animation', 'description': '全身联动摆姿、重心与动态平衡、脚底接地、缓动与路径调速、接触保护、事件卡点和动画片段'}
-VERSION = '0.12.0-balance'
+VERSION = '0.12.1-balance'
 _REGISTERED=[]
 
 def register():

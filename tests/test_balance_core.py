@@ -235,6 +235,26 @@ def test_api_validate_request():
         raise AssertionError("refine without output must fail")
 
 
+def test_calibration_sole_map_line_ending_invariance():
+    import hashlib
+    import json
+
+    bal_dir = Path(__file__).resolve().parents[1] / "animation_curves_workflow_addon" / "balance"
+    cal_raw = (bal_dir / "calibration.json").read_bytes()
+    cal_lf = cal_raw.replace(b"\r\n", b"\n")
+    cal_crlf = cal_lf.replace(b"\n", b"\r\n")
+    expected_lf = hashlib.sha256(cal_lf).hexdigest()
+    expected_crlf = hashlib.sha256(cal_crlf).hexdigest()
+    sole_map = json.loads((bal_dir / "sole-map.json").read_text(encoding="utf-8"))
+    assert sole_map["calibration_sha256"] == expected_lf, "sole-map must store canonical LF calibration sha256"
+    for variant in (cal_raw, cal_lf, cal_crlf):
+        v_lf = variant.replace(b"\r\n", b"\n")
+        v_crlf = v_lf.replace(b"\n", b"\r\n")
+        hashes = {hashlib.sha256(b).hexdigest() for b in (variant, v_lf, v_crlf)}
+        assert sole_map["calibration_sha256"] in hashes
+        assert expected_crlf in hashes
+
+
 if __name__ == "__main__":
     test_numpy_simplex_and_loads()
     test_support_kinds_and_margins()
@@ -242,4 +262,5 @@ if __name__ == "__main__":
     test_mass_invariance_and_payload_shift()
     test_flight_and_spin()
     test_api_validate_request()
-    print("test_balance_core: ALL 6 GROUPS PASSED")
+    test_calibration_sole_map_line_ending_invariance()
+    print("test_balance_core: ALL 7 GROUPS PASSED")
