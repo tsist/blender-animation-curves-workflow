@@ -21,7 +21,7 @@ from . import native_bridge as nb
 from . import neural_prior as npr
 from . import qp_solver as qp
 from . import self_collision as sc
-from .rig_adapter import build_articulated_model, detect_mapping, extract_solver_state
+from .rig_adapter import _is_c94_body, build_articulated_model, detect_mapping, extract_solver_state
 
 
 def _require(cond: bool, code: str, message: str, detail: Optional[dict] = None) -> None:
@@ -167,6 +167,18 @@ def apply_fullbody_pose(
     before_snap = fw.snapshot_bones(owner, all_bones)
 
     idx = model.bone_index
+    # A C94 clip can keep dormant FK controls far away from its active hands.
+    # Preserve that offset for a positional NLA edit. Syncing every limb to FK
+    # here would also displace the free hand and the planted feet.
+    hand_ik = {}
+    if write_mode == "NLA_LAYER" and _is_c94_body(owner):
+        for side in ("L", "R"):
+            role, palm = f"hand.{side}", f"手掌.{side}"
+            spec = mapping.ik_specs.get(f"arm.{side}")
+            if role in idx and spec and palm in owner.pose.bones and fw.is_limb_ik_active(owner, spec):
+                world = owner.matrix_world @ owner.pose.bones[palm].matrix
+                hand_ik[role] = (spec.target_bone, palm, world)
+    ik_offsets_world = {}
     dof_frozen = np.zeros(model.n_dofs, dtype=np.uint8)
     planted_foot_sides: List[str] = []
     # Resolve all spatial constraint targets ONCE in world space so outer closed-loop
@@ -209,10 +221,17 @@ def apply_fullbody_pose(
             _require(len(loc_off) == 3 and all(map(math.isfinite, loc_off)), "INVALID_REQUEST",
                      "local_offset must contain three finite coordinates")
             tpos = c.get("target")
+            start_point = w0[bi] + wr0[bi] @ loc_off
+            if role in hand_ik:
+                visible = np.array(hand_ik[role][2] @ Vector(loc_off))
+                offset = visible - start_point
+                ik_offsets_world[(role, loc_off)] = offset
+                start_point = visible
             if tpos is None and isinstance(c.get("delta"), list) and len(c["delta"]) == 3:
-                start_point = w0[bi] + wr0[bi] @ loc_off
                 tpos = (start_point + np.asarray(c["delta"], dtype=np.float64)).tolist()
             _require(isinstance(tpos, (list, tuple)) and len(tpos) == 3, "INVALID_REQUEST", "position constraint requires target [x,y,z] or delta [dx,dy,dz]")
+            if role in hand_ik:
+                tpos = np.asarray(tpos, dtype=float) - offset
             tt = qp.TASK_POS_L2_ANCHOR if ctype == "anchor_position" else qp.TASK_POS_L3
             wp = float(c.get("weight", 1e7 if tt == qp.TASK_POS_L2_ANCHOR else 220.0))
             resolved_specs.append({
@@ -418,7 +437,7 @@ def apply_fullbody_pose(
 
     # Closed-loop outer polish against Blender's real evaluated depsgraph: compensates for
     # non-rigid stretchy/spline spines (e.g., C94 胸腔控制器 + STRETCH_TO) in ~1-2 ms.
-    def _eval_pos_errors(cur_model, cur_tasks):
+    def _eval_pos_errors(cur_model, cur_tasks, *, keyed=False):
         dg = bpy.context.evaluated_depsgraph_get()
         re = owner.evaluated_get(dg)
         W = re.matrix_world
@@ -427,13 +446,18 @@ def apply_fullbody_pose(
         for t in cur_tasks:
             if t.task_type not in (qp.TASK_POS_L2_ANCHOR, qp.TASK_POS_L3):
                 continue
-            bn = mapping.role_to_bone[cur_model.bone_names[t.bone_idx]]
+            role = cur_model.bone_names[t.bone_idx]
+            delta = ik_offsets_world.get((role, tuple(t.local_offset))) if keyed else None
+            bn = hand_ik[role][1] if delta is not None else mapping.role_to_bone[role]
             pbe = re.pose.bones.get(bn)
             if pbe is None:
                 continue
             mw = W @ pbe.matrix
             pw = mw @ Vector(t.local_offset)
-            err = (pw - Vector(t.target_pos)).length
+            target = Vector(t.target_pos)
+            if delta is not None:
+                target += Vector(delta)
+            err = (pw - target).length
             if t.task_type == qp.TASK_POS_L2_ANCHOR:
                 anchor_error = max(anchor_error, err)
             else:
@@ -500,12 +524,41 @@ def apply_fullbody_pose(
                 key_loc.add(spec.target_bone)
                 key_loc.add(spec.pole_bone)
 
+    # Move only explicitly targeted native IK handles. The evaluated palm is
+    # an observation, never a write target. Retain the original IK rotation.
+    for role, (handle, palm, _) in hand_ik.items():
+        offsets = [loc for key, loc in ik_offsets_world if key == role]
+        if not offsets:
+            continue
+        solved = owner.matrix_world @ owner.pose.bones[mapping.role_to_bone[role]].matrix
+        goals = [(Vector(loc), solved @ Vector(loc) + Vector(ik_offsets_world[role, loc])) for loc in offsets]
+        for _ in range(3):
+            evaluated = owner.evaluated_get(context.evaluated_depsgraph_get())
+            current = evaluated.matrix_world @ evaluated.pose.bones[palm].matrix
+            difference = sum((goal - current @ loc for loc, goal in goals), Vector()) / len(goals)
+            if difference.length < 0.0005:
+                break
+            desired = evaluated.matrix_world @ evaluated.pose.bones[handle].matrix
+            desired.translation += difference
+            basis = fw._world_to_basis_matrix(owner, evaluated, handle, desired, write_location=True)
+            # A positional goal must not re-normalize a quaternion or clamp
+            # an existing rotation. Assign only unlocked translation axes.
+            control = owner.pose.bones[handle]
+            for axis, locked in enumerate(control.lock_location):
+                if not locked:
+                    control.location[axis] = basis.translation[axis]
+            context.view_layer.update()
+        if handle not in written:
+            written.append(handle)
+        key_loc.add(handle)
+
     nla_layer = None
     channels_written = 0
     if write_mode == "NLA_LAYER":
         nla_res = fw.keyframe_bones_to_nla_layer(
             owner, written, float(frame), before_snap,
             key_location_bones=key_loc, layer_name=layer_name,
+            relative_pose=bool(ik_offsets_world),
         )
         nla_layer = nla_res.get("layer")
         raw_ch = nla_res.get("channels", 0)
@@ -523,7 +576,7 @@ def apply_fullbody_pose(
     # Measure the keyed result, including the active IK and NLA evaluation.
     scene.frame_set(math.floor(frame), subframe=float(frame) % 1)
     bpy.context.view_layer.update()
-    anchor_error, target_error = _eval_pos_errors(cur_model, cur_tasks)
+    anchor_error, target_error = _eval_pos_errors(cur_model, cur_tasks, keyed=True)
     scene.frame_set(orig_frame[0], subframe=orig_frame[1])
     bpy.context.view_layer.update()
 

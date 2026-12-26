@@ -153,6 +153,28 @@ def _detect_protected_bones(rig: bpy.types.Object, used: set) -> List[str]:
     return protected
 
 
+_C94_BODY_CONTROLS = frozenset({
+    "根骨骼", "盆骨控制器", "躯干", "腰椎控制器", "胸腔控制器", "颈椎控制器", "头颅控制器",
+    *(f"{name}.{side}" for side in "LR" for name in (
+        "肩膀", "大臂FK", "小臂FK", "手掌FK", "大腿FK", "膝盖FK", "小腿FK", "脚掌FK",
+        "手掌IK-目标", "大臂IK-极点", "手掌IK扭转-目标", "腿部IK-目标", "腿部IK-极点",
+    )),
+})
+
+
+def _is_c94_body(rig: bpy.types.Object) -> bool:
+    bones = rig.pose.bones
+    return ("盆骨控制器" in bones or "躯干" in bones) and (
+        "骨架设置" in bones or ("手掌FK.L" in bones and "脚掌FK.L" in bones))
+
+
+def _c94_control(rig: bpy.types.Object, name: str) -> bool:
+    bone = rig.data.bones.get(name)
+    return (name in _C94_BODY_CONTROLS and bone is not None and not bone.use_deform
+            and not any(mark in col.name for col in bone.collections
+                        for mark in ("形变", "变形", "接续", "传递", "机制", "物理骨骼")))
+
+
 def _detect_c94(rig: bpy.types.Object) -> Optional[RigMapping]:
     bones = rig.pose.bones
     if "盆骨控制器" not in bones and "躯干" not in bones:
@@ -175,12 +197,7 @@ def _detect_c94(rig: bpy.types.Object) -> Optional[RigMapping]:
         "shin.L": ("小腿FK.L", "膝盖FK.L"), "shin.R": ("小腿FK.R", "膝盖FK.R"),
         "foot.L": ("脚掌FK.L",), "foot.R": ("脚掌FK.R",),
     }
-    # Only map C94 toe bones if they live in a visible user-control collection (never mutate
-    # hidden internal 接续骨骼 bones that Blender's Pose Mode 'A' Select-All cannot reset!)
-    for side in ("L", "R"):
-        tb = rig.data.bones.get(f"脚趾.{side}")
-        if tb is not None and any(c.is_visible for c in tb.collections):
-            mapping_candidates[f"toe.{side}"] = (f"脚趾.{side}",)
+    # C94 脚趾.L/R are relay bones even when their collection is visible.
     for role, cands in mapping_candidates.items():
         hit = _pick(bones, *cands)
         if hit:
@@ -774,6 +791,16 @@ def _finalize_mapping(
             twist_bone=_resolve_driven_control_bone(rig, spec.twist_bone) if spec.twist_bone else "",
         )
 
+    # Check both ends of driver resolution. Saved and override maps can use
+    # arbitrary preset names, so also identify the actual rig.
+    if preset == "C94" or _is_c94_body(rig):
+        targets = set(role_to_bone.values()) | set(resolved_roles.values())
+        for spec in (*ik_specs.values(), *resolved_ik.values()):
+            targets.update(n for n in (spec.target_bone, spec.pole_bone, spec.twist_bone) if n)
+        unsafe = sorted(name for name in targets if not _c94_control(rig, name))
+        if unsafe:
+            raise ValueError("C94 全身姿势只能映射原生身体控制器，已拒绝 " + ", ".join(unsafe))
+
     bone_to_role = {b: r for r, b in resolved_roles.items()}
     deform_to_role = _build_deform_to_role(rig, resolved_roles)
     height, front, up = _estimate_height_and_axes(rig, resolved_roles)
@@ -1027,10 +1054,12 @@ def collect_resettable_body_bones(rig: bpy.types.Object, mapping: RigMapping) ->
     ordered: List[str] = []
     seen: Set[str] = set()
 
+    c94 = mapping.preset == "C94" or _is_c94_body(rig)
+
     def _add(bn: str) -> None:
         if not bn or bn in seen or bn in protected or bn not in rig.pose.bones:
             return
-        if bn.startswith(_NON_RESET_PREFIXES):
+        if bn.startswith(_NON_RESET_PREFIXES) or (c94 and not _c94_control(rig, bn)):
             return
         seen.add(bn)
         ordered.append(bn)

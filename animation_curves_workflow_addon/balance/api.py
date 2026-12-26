@@ -15,8 +15,9 @@ from .. import native
 SCHEMA = 'animation.balance.v1'
 COMMANDS = ('inspect', 'refine', 'compose', 'verify')
 PARTS = ('heel.L', 'heel.R', 'toe.L', 'toe.R', 'foot.L', 'foot.R',
-         'palm.L', 'palm.R', 'knee.L', 'knee.R', 'seat')
-MODES = ('plant', 'grip', 'roll', 'slide', 'brace', 'sit', 'kneel')
+         'toe_pad.L', 'toe_pad.R', 'forefoot.L', 'forefoot.R',
+         'palm.L', 'palm.R', 'knee.L', 'knee.R', 'seat', 'seat.L', 'seat.R')
+MODES = ('plant', 'grip', 'roll', 'slide', 'brace', 'sit', 'kneel', 'release')
 STYLE_INTENTS = ('natural', 'lean', 'hold', 'slide', 'flight', 'accent')
 MEDIA_KINDS = ('gif', 'animated_webp', 'video')
 OUTPUT_KINDS = ('layer', 'action')
@@ -33,6 +34,8 @@ class BalanceContext:
     verified_poses: dict[str, Any] | None = None
     prior_receipt: dict[str, Any] | None = None
     prior_role: str | None = None
+    # None means no host inventory. Shared scene dependencies need fresh sampling.
+    external_paths: tuple[str, ...] | None = None
 
 
 def _require(ok: bool, message: str, code: str = 'INVALID_REQUEST', details: dict | None = None) -> None:
@@ -200,12 +203,15 @@ def validate_request(request: Any, *, resource_count: int | None = None) -> dict
         contacts = request['contacts']
         _require(isinstance(contacts, list) and len(contacts) >= 1, 'contacts must be a non-empty array')
         for ct in contacts:
-            _exact_keys(ct, {'part', 'surface', 'span', 'mode', 'bearing'}, set(), 'contacts[]')
+            _exact_keys(ct, {'part', 'surface', 'span', 'mode', 'bearing'}, {'open_start'}, 'contacts[]')
             _require(ct['part'] in PARTS, f'invalid contact part: {ct["part"]}')
             surf = _text(ct['surface'], 'contacts[].surface')
             _require(ct['mode'] in MODES, f'invalid contact mode: {ct["mode"]}')
             _require(type(ct['bearing']) is bool, 'contacts[].bearing must be a boolean')
+            _require(type(ct.get('open_start', False)) is bool, 'open_start must be a boolean')
+            _require(ct['mode'] != 'release' or not ct['bearing'], 'release is non-bearing')
             c_lo, c_hi = _span(ct['span'], 'contacts[].span')
+            _require(not ct.get('open_start') or c_lo < c_hi, 'open_start requires a non-empty interval')
             _require(f_lo <= c_lo and c_hi <= f_hi, 'contacts[].span must stay inside frames')
             if ct['mode'] == 'grip' and surf in load_objects:
                 _require(ct['bearing'] is False, 'grip contact on a carried load must have bearing=false')

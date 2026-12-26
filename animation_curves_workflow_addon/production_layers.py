@@ -406,7 +406,7 @@ def _write(obj, bag, rows):
                 key.handle_left, key.handle_right = handles
 
 
-def apply(obj, *, start, end, channels, layer_name=None, blend_type=None, _verify=None):
+def apply(obj, *, start, end, channels, layer_name=None, blend_type=None, _verify=None, _before=None):
     """Create a new correction layer or apply keys to one explicitly named layer."""
     _editable_object(obj)
     start, end = _number(start, 'start'), _number(end, 'end')
@@ -455,7 +455,7 @@ def apply(obj, *, start, end, channels, layer_name=None, blend_type=None, _verif
             actions.append(action)
             _write(obj, bag, missing)
             track, _ = _new_clip(anim, 'Correction Reference', action, slot, start, end, 'HOLD',
-                                 before=layer_name)
+                                 before=layer_name if layer_name is not None else _before)
             tracks.append(track)
             state['references'].append(track.name)
 
@@ -468,7 +468,7 @@ def apply(obj, *, start, end, channels, layer_name=None, blend_type=None, _verif
                 keys.setdefault(end, last)
             _write(obj, bag, rows)
             track, clip = _new_clip(anim, 'Performance Correction', action, slot, start, end,
-                                    'NOTHING', blend_type=blend_type)
+                                    'NOTHING', before=_before, blend_type=blend_type)
             tracks.append(track)
             _weight(clip, 1)
             layer_name = track.name

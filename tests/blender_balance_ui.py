@@ -41,7 +41,8 @@ acw.unregister()
 _check_unregistered()
 
 # Verify op=balance validation works inside Blender's bundled Python (no scipy)
-from animation_curves_workflow_addon.balance import api
+from animation_curves_workflow_addon import native
+from animation_curves_workflow_addon.balance import api, batch, validate_layer, writeback
 from animation_curves_workflow_addon.balance.core.loads import assess_loads
 
 res = assess_loads(
@@ -67,4 +68,49 @@ req = {
     "surfaces": ["Ground"],
 }
 assert api.validate_request(req) == req
+assert validate_layer.timestamps(2, 4) == [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]
+assert batch.execute
+for invalid in ({"protected_frames": [1, 25]}, {"protected_frames": [1, 1]},
+                {"contacts": [dict(part="knee.L", surface="Ground", mode="kneel",
+                                   span=[2, 2], bearing=True, open_start=True)]}):
+    try:
+        api.validate_request({**req, **invalid})
+    except native.WorkflowError as exc:
+        assert exc.code == "INVALID_REQUEST"
+    else:
+        raise AssertionError(f"accepted invalid input {invalid}")
+
+
+def check_local_splice():
+    # Two axes have different keys. Verification probes and the other axis'
+    # keys must not become extra knots outside the edited window.
+    cube = bpy.data.objects["Cube"]
+    cube.keyframe_insert("location", index=0, frame=1)
+    ad = cube.animation_data
+    action, slot = ad.action, ad.action_slot
+    bag = action.layers[0].strips[0].channelbag(slot)
+    path = 'pose.bones["Control"].location'
+    channels = []
+    for axis, middle in enumerate((2, 8)):
+        curve = bag.fcurves.new(path, index=axis)
+        for f in (1, middle, 10):
+            curve.keyframe_points.insert(f, f + axis).interpolation = "LINEAR"
+        channels.append(dict(path=path, index=axis, interpolation="LINEAR",
+                             keys=[dict(frame=f, value=-f) for f in range(1, 11)]))
+    ad.action = None
+    strip = ad.nla_tracks.new().strips.new("Base", 1, action)
+    strip.action_slot = slot
+    strip.blend_type = "COMBINE"
+    old = dict(strip=strip, blend_type="COMBINE", influence=1., start=1, end=10)
+    result = writeback._retain_location_keys(channels, [old], 4, 6)
+    assert [[k["frame"] for k in c["keys"]] for c in result] == [[1, 2, 4, 5, 6, 10], [1, 4, 5, 6, 8, 10]]
+    for axis, channel in enumerate(result):
+        for k in channel["keys"]:
+            f = k["frame"]
+            assert k["value"] == (-f if 4 <= f <= 6 else f + axis)
+    assert writeback._retain_location_keys(channels, [old, old], 4, 6) == channels
+    assert all(len(c["keys"]) == 10 for c in channels)
+
+
+check_local_splice()
 print("blender_balance_ui: OK (register/unregister/re-register, no scipy)")

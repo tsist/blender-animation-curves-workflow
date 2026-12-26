@@ -300,7 +300,17 @@ class _Rollback:
 
 
 def apply(context, req):
+    if not isinstance(req, dict):
+        native.fail("INVALID_REQUEST", "工作台请求必须为对象")
     command = req.get("command")
+    # Accept both top-level "object" and unified "target": {"object": ...} schema.
+    if "object" not in req and isinstance(req.get("target"), dict) and isinstance(req["target"].get("object"), str):
+        req = dict(req, object=req["target"]["object"])
+    # Multi-target commands validate targets (trail) or objects (native) in their own handlers.
+    if command in ("inspect", "ease", "adjust", "restore", "route", "recompute", "bake"):
+        if not isinstance(req.get("object"), str) or not req["object"]:
+            native.fail("INVALID_REQUEST", "缺少目标对象名称：请提供 \"object\"（或 \"target\": {\"object\": \"...\"}）",
+                        {"command": command})
     current = context.scene.frame_current + context.scene.frame_subframe
     if command=="adjust":
         from .workbench_adjust import prepare

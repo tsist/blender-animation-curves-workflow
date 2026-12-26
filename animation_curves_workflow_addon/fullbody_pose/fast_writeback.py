@@ -933,10 +933,14 @@ def keyframe_bones_to_nla_layer(
     key_location_bones: Optional[set] = None,
     layer_name: str = "FullBodyPose_Layer",
     blend_window: float = 4.0,
+    relative_pose: bool = False,
 ) -> dict:
     """Commit pose delta non-destructively into a managed NLA correction layer via production_layers."""
     from .. import production_layers
 
+    # A REPLACE strip containing the middle pose at both ends freezes a
+    # moving target, causing a snap at the boundaries. For an IK correction
+    # key a local offset that fades back to the live motion at both ends.
     loc_set = key_location_bones or set()
     channels = []
     start = float(frame) - max(1.0, float(blend_window))
@@ -993,9 +997,50 @@ def keyframe_bones_to_nla_layer(
     try:
         state = production_layers._state(rig)
         existing_layer = layer_name if (layer_name and layer_name in state.get("layers", {})) else None
+        blend_type = "REPLACE"
+        if relative_pose:
+            if existing_layer:
+                # A named edit already has its own blend mode and boundaries.
+                # Preserve its actual side keys instead of copying the center.
+                _, clip = production_layers._track(rig.animation_data, existing_layer)
+                if clip.blend_type != "REPLACE":
+                    from .. import native
+                    native.fail("CONFLICT", "Use a new layer for a relative IK correction")
+                scene = bpy.context.scene
+                saved = (scene.frame_current, scene.frame_subframe)
+                try:
+                    for t, at in ((start, 0), (end, 2)):
+                        scene.frame_set(math.floor(t), subframe=t % 1)
+                        for channel in channels:
+                            values = rig.path_resolve(channel["path"])
+                            channel["keys"][at]["value"] = float(values[channel["index"]])
+                finally:
+                    scene.frame_set(saved[0], subframe=saved[1])
+            else:
+                blend_type = "COMBINE"
+                quaternions = {}
+                for channel in channels:
+                    path, keys = channel["path"], channel["keys"]
+                    if path.endswith(".rotation_quaternion"):
+                        quaternions.setdefault(path, {})[channel["index"]] = keys
+                        continue
+                    delta = keys[1]["value"] - keys[0]["value"]
+                    if path.endswith(".rotation_euler"):
+                        delta = math.remainder(delta, math.tau)
+                    keys[0]["value"] = keys[2]["value"] = 0.0
+                    keys[1]["value"] = delta
+                for components in quaternions.values():
+                    a, b = (Quaternion([components[i][point]["value"] for i in range(4)])
+                            for point in (0, 1))
+                    delta = a.normalized().inverted() @ b.normalized()
+                    if delta.w < 0:
+                        delta.negate()
+                    for i, keys in components.items():
+                        keys[0]["value"] = keys[2]["value"] = float(i == 0)
+                        keys[1]["value"] = float(delta[i])
         res = production_layers.apply(
             rig, start=start, end=end, channels=channels,
-            layer_name=existing_layer, blend_type="REPLACE",
+            layer_name=existing_layer, blend_type=blend_type,
         )
     except Exception:
         restore_bones(rig, solved_snap)

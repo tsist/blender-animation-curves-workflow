@@ -1,13 +1,13 @@
 ---
 name: blender-animation-workflow
-description: 使用 Blender 动画曲线工作台调节关键帧、保存选择集、镜像姿势、比较运动轨迹、绕开障碍，按场景时间修改指定 NLA 条带与动作槽，按段恢复或烘焙原生动作。也用于 C94 重心与动态平衡检测、多点支撑、腾空与转体、全身和五指摆姿、接触测量、双人递物、脚底踩实、选段缓动、路径调速、动作预设、过冲弹跳、音乐卡点、简形 FK 角色、动作片段复用与视口预览。
+description: 使用 Blender 动画曲线工作台调节关键帧、保存选择集、镜像姿势、比较运动轨迹、绕开障碍，按场景时间修改指定 NLA 条带与动作槽，按段恢复或烘焙原生动作。也用于 C94 重心浮标、动态平衡分析、换重精修、多点支撑、腾空与转体、全身和五指摆姿、接触测量、双人递物、脚底踩实、选段缓动、路径调速、动作预设、过冲弹跳、音乐卡点、简形 FK 角色、动作片段复用与视口预览。
 metadata:
-  version: "0.12.1"
+  version: "0.12.2"
 ---
 
 # 动画曲线工作流
 
-适用于 Windows x64 的 Blender 5.3.0 和动画曲线工作台 0.12.1。启用扩展后，在三维视图按 `N` 打开「A·动画」。先暂停播放，把需保留的手调姿态记在工作副本中，再切帧或取样。每次编辑前核对对象、骨骼、动作槽、关键帧和锁定范围。
+适用于 Windows x64 的 Blender 5.3.0 和动画曲线工作台 0.12.2。启用扩展后，在三维视图按 `N` 打开「A·动画」。先暂停播放，把需保留的手调姿态记在工作副本中，再切帧或取样。每次编辑前核对对象、骨骼、动作槽、关键帧和锁定范围。
 
 ## 只安装扩展时怎么做
 
@@ -18,13 +18,17 @@ metadata:
 | 只改 NLA 条带的一次循环 | 退出调整模式，单选动作条带，在「缓动与节奏 → 转折、保护与烘焙」点「指定条带选段缓动」。[按场景帧编辑与恢复](references/workbench.md) | 目标槽、循环边界、锁帧与相邻循环 |
 | 让手或道具绕开障碍 | 在「调键与运动轨迹」选障碍网格，设方向与净距，点「空间改道」。移动球形控制柄后点「按柄重算」。[轨迹和空间改道](references/quick-route.md) | 对照原轨迹，复查近距离掠过、接住与松手 |
 | 摆姿、换手或踩实 | 先用「姿态」[摆全身、手指与道具](references/fullbody-pose.md)。需要量实际指腹、掌面或鞋底时，使用[接触测点](references/workbench.md) | 接触区间的间隙、穿入、滑移与交接连续性 |
-| 检查重心、支撑与动态平衡 | 在「重心与支撑」检测当前帧或载入 `analysis.json` 缓存跳转到疑点帧。[重心与动态平衡](references/balance.md) | 质心投影、支撑凸包、过期提示与腾空/跨面状态 |
+| 定位失衡、落脚与多点承重切换 | 先在「重心与支撑」看浮标，再按[重心检测与修正示例](references/balance.md)读取整段、加载缓存、尝试独立修正层 | 质心投影、下一落脚区与新脚、过期提示、手膝坐面、静音还原及窗外动作 |
 
 扩展自带 [Blender Python 入口](references/workbench.md)。用 `inspect` 查绑定，`check` 测接触，`contact` 联动调整，`restore` 按版本恢复。`bake` 在当前工程中生成烘焙对象。交付前保留可编辑工程，再在独立 Blender 后台进程中用 [`native` 导出原生副本](references/quick-route.md)，重新打开复核。
 
+## 给代理的重心操作顺序
+
+复用观察窗口，有隔离桌面时优先使用。检查真正参与播放的动作槽和图层，先检测再结合线框连续观察。单帧只声明已确认的支撑足，换重时把当前余量、外推趋势、下一次接地和脚底滑移一起看。仅向原生控制器写键，拒绝变形骨、传递骨和机制骨。修正前保护表演关键帧，修正后逐层静音对照，另存再打开复测。体重、持物质量、支撑面和承重时段来自现场，不凭外观猜。
+
 ## 已配置工作区时的可选命令
 
-命令行需另装支持动画工作台 0.11.0 的 [tsist/blenderctl](https://github.com/tsist/blenderctl) 和配套清单。扩展包与技能包均不含命令行。先核对 `animation.workbench`、`animation.easing` 和 `animation.live`，提交[方块预览请求](references/easing.md)时显式指定 `--release 0.11.0`。下文其余 `animation …` 子命令与 `production.run` 仅用于实际提供这些入口的工作区。
+0.12.2 可直接通过侧栏和 Blender Python 使用。扩展和技能不附带 [tsist/blenderctl](https://github.com/tsist/blenderctl)。下文固定为 0.11.0 的示例仅用于已配套该旧版的环境，请勿用旧清单安装或调用 0.12.2。其他 `animation …` 命令和 `production.run` 仅用于已经提供对应入口的工作区，先用 `discover` 核对版本和功能。
 
 ### 1. 准备副本并摸清工程
 
@@ -105,7 +109,7 @@ $ctl = './blenderctl.ps1'
 
 `transfer` 逐帧读源世界矩阵，可带目标帧偏移，回执对照目标矩阵误差。`rotate` 隔离目标 Action 后转换旋转表示，长弧画面用含子帧的数值检查。无法安全保留任意 NLA、共享对象、线性旋转外推或半组四元数底层时会返回冲突。不同源工程可同批并行。同一工程的修正、转换有顺序时，显式接前项工作副本。冷开核对修正层静音后底层恢复、范围外姿态及邻 Slot。
 
-使用 `animation production --release 0.11.0 --file <绝对工程> --expected-sha256 <源指纹> --manifest <操作JSON>` 可提交候选作业。目标曲线用精确的 `path` 和 `index` 指定，回执会列出与驱动重叠的地址。遇到驱动骨骼，在绑定侧查对应的可编辑控制器。
+仅在配套 0.11.0 环境中使用 `animation production --release 0.11.0 --file <绝对工程> --expected-sha256 <源指纹> --manifest <操作JSON>` 可提交候选作业。目标曲线用精确的 `path` 和 `index` 指定，回执会列出与驱动重叠的地址。遇到驱动骨骼，在绑定侧查对应的可编辑控制器。
 
 - `correction` 可设 `blend_type: "COMBINE"`。常用位移按增量填写，多分量旋转和缩放遵循 Blender 原生 NLA Combine 规则。每条曲线可设 `interpolation: "BEZIER"`，现有请求默认仍为 `LINEAR`。骨骼标量属性使用 `pose.bones["upper_arm_parent.L"]["IK_FK"]` 和 `index: 0`，自定义属性的中性值以原生属性默认值为准。
 - `graph` 点名对象和动作槽中的既有 `channels`。工具可选 `euler_filter`、`gaussian_smooth`、`butterworth_smooth`、`decimate` 或 `stepped`。`stepped` 的 `frame_step` 默认是 2。处理前后的 Action 可在候选中做对照。

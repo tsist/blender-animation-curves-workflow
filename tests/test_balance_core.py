@@ -30,6 +30,7 @@ if "bpy" not in sys.modules:
 
 from animation_curves_workflow_addon.balance import api
 from animation_curves_workflow_addon.balance.core.flight import ballistic, root_offsets
+from animation_curves_workflow_addon.balance.core.landing_trend import annotate_landing
 from animation_curves_workflow_addon.balance.core.loads import _linprog_numpy, assess_loads
 from animation_curves_workflow_addon.balance.core.mass import segment_com
 from animation_curves_workflow_addon.balance.core.spin import fit_spin
@@ -255,6 +256,22 @@ def test_calibration_sole_map_line_ending_invariance():
         assert expected_crlf in hashes
 
 
+def test_landing_is_a_forecast():
+    # A late change of direction after the sample must not leak into velocity.
+    hull = [[-.10, -.05, 0.], [.10, -.05, 0.], [.10, .05, 0.], [-.10, .05, 0.]]
+    rows = [dict(frame=i, seconds=i/24, feet="R" if i < 3 else "LR",
+                 com_world=[x, 0., 1.], support=dict(kind="polygon", hull_world=hull, margin_m=.01))
+            for i, x in enumerate((0., .04, .08, .01))]
+    report = annotate_landing(rows)
+    cue = rows[2]["landing_trend"]
+    assert report["events"][0]["before"] == 2 and cue["new_foot"] == "L"
+    assert abs(cue["margin_m"] + .02) < 1e-6 and cue["observed_margin_m"] == .01
+    rows[3]["break_before"] = True
+    assert not annotate_landing(rows)["events"]
+    assert rows[2]["landing_trend"]["margin_m"] is None
+    assert not annotate_landing(rows[:1])["estimated"]
+
+
 if __name__ == "__main__":
     test_numpy_simplex_and_loads()
     test_support_kinds_and_margins()
@@ -263,4 +280,5 @@ if __name__ == "__main__":
     test_flight_and_spin()
     test_api_validate_request()
     test_calibration_sole_map_line_ending_invariance()
-    print("test_balance_core: ALL 7 GROUPS PASSED")
+    test_landing_is_a_forecast()
+    print("test_balance_core: OK")

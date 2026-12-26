@@ -1,6 +1,6 @@
 # 选段缓动、拍点与独立副本
 
-适用于 Windows x64 的 Blender 5.3.0 和动画曲线工作台 0.11.0。[查看面板与参数说明](https://github.com/tsist/blender-animation-curves-workflow/blob/main/animation_curves_workflow_addon/README-EASING.zh-CN.md)。需要单独修改 NLA 条带、检查实际表面接触或按版本恢复时，见[动画工作台](workbench.md)。
+适用于 Windows x64 的 Blender 5.3.0 和动画曲线工作台 0.12.2。[查看面板与参数说明](https://github.com/tsist/blender-animation-curves-workflow/blob/v0.12.2/animation_curves_workflow_addon/README-EASING.zh-CN.md)。需要单独修改 NLA 条带、检查实际表面接触或按版本恢复时，见[动画工作台](workbench.md)。
 
 ## 用一个方块试缓入
 
@@ -35,7 +35,7 @@ finally:
 
 ## 可选的项目命令行
 
-需另装支持动画工作台 0.11.0 的 [tsist/blenderctl](https://github.com/tsist/blenderctl) 和配套清单。在工作区根目录执行 `./blenderctl.ps1 discover --product animation --edition 0.11.0 --actions`，核对 `animation.easing` 可用。将线性方块副本保存为该目录中的 `cube.blend`。下例假定系统能找到 Blender 5.3.0，若有多个版本，请把 `$blender` 指向对应的可执行文件。
+以下命令仅适用于配套的 0.11.0 旧版环境。0.12.2 请使用上面的侧栏或 Python 入口。旧版需另装支持动画工作台 0.11.0 的 [tsist/blenderctl](https://github.com/tsist/blenderctl) 和配套清单。在工作区根目录执行 `./blenderctl.ps1 discover --product animation --edition 0.11.0 --actions`，核对 `animation.easing` 可用。将线性方块副本保存为该目录中的 `cube.blend`。下例假定系统能找到 Blender 5.3.0，若有多个版本，请把 `$blender` 指向对应的可执行文件。
 
 ```powershell
 $root = (Get-Location).Path

@@ -56,6 +56,29 @@ def _key(context):
             scene.use_gravity, tuple(scene.gravity))
 
 
+def _scene_signature(scene):
+    return (scene.render.fps, scene.render.fps_base, scene.unit_settings.scale_length,
+            scene.use_gravity, tuple(scene.gravity), scene.render.frame_map_old, scene.render.frame_map_new)
+
+
+def _extra_signature(scene):
+    out = []
+    for name in _tracked.get('extra', ()):
+        obj = scene.objects.get(name)
+        out.append((name, tuple(round(float(x), 6) for row in obj.matrix_world for x in row)
+                    if obj else None, (obj.hide_viewport, obj.hide_get()) if obj else None))
+    return out
+
+
+def _source_changed(scene):
+    if not _tracked.get('rig_name'):
+        return False
+    from .balance.action_eval import playback
+    rig = scene.objects.get(_tracked['rig_name'])
+    return (not rig or _scene_signature(scene) != _tracked.get('scene_sig')
+            or playback(rig, curves=False) != _tracked.get('playback'))
+
+
 def _update_tracked(context, rig_name: str, extra_objs=()):
     objs = {rig_name} if rig_name else set()
     objs.update(x for x in extra_objs if isinstance(x, str) and x)
@@ -75,6 +98,15 @@ def _update_tracked(context, rig_name: str, extra_objs=()):
                 for st in tr.strips:
                     if st.action is not None:
                         actions.add(st.action.name)
+    from .balance.action_eval import playback
+    _tracked['extra'] = sorted(set(x for x in extra_objs if x))
+    for name in _tracked['extra']:
+        obj = context.scene.objects.get(name)
+        if obj and obj.animation_data and obj.animation_data.action:
+            actions.add(obj.animation_data.action.name)
+    _tracked['extra_sig'] = _extra_signature(context.scene)
+    _tracked['scene_sig'] = _scene_signature(context.scene)
+    _tracked['playback'] = playback(rig, curves=False) if rig else None
     _tracked['objs'] = objs
     _tracked['actions'] = actions
     _tracked['rig_data'] = rig_data
@@ -118,9 +150,9 @@ def _forget(*args):
 @persistent
 def _mark_stale(scene, depsgraph):
     """Mark existing reading stale only when the tracked rig/mesh/action/surface actually changes."""
-    if not _snapshot or _snapshot.get('stale'):
+    if (not _snapshot and not _cache) or _snapshot.get('stale') or _cache.get('stale'):
         return
-    if scene.original.as_pointer() != _snapshot['key'][0]:
+    if scene.original.as_pointer() != (_cache.get('scene_ptr') or _snapshot['key'][0]):
         return
     objs = _tracked['objs']
     actions = _tracked['actions']
@@ -131,6 +163,11 @@ def _mark_stale(scene, depsgraph):
         uid = getattr(u, 'id', None)
         if uid is None:
             continue
+        if isinstance(uid, bpy.types.Mesh) and u.is_updated_geometry:
+            if any(obj and obj.type == 'MESH' and obj.data.name == uid.name
+                   for obj in (scene.objects.get(name) for name in _tracked.get('extra', ()))):
+                saw_action = True
+                break
         if isinstance(uid, bpy.types.Action) and uid.name in actions:
             saw_action = True
             break
@@ -140,15 +177,17 @@ def _mark_stale(scene, depsgraph):
         elif isinstance(uid, bpy.types.Object) and uid.name in objs:
             if u.is_updated_geometry or u.is_updated_transform:
                 saw_obj = True
-    if saw_action:
-        _snapshot['stale'] = True
-        return
-    if saw_obj:
+    changed = saw_action or _source_changed(scene)
+    if not changed and saw_obj:
         # Guard against spurious depsgraph notifications when unrelated objects (camera/light) are added.
         rig = scene.objects.get(_tracked.get('rig_name') or '')
         cur_sig = _pose_signature(rig)
-        if cur_sig != _tracked.get('pose_sig'):
+        changed = cur_sig != _tracked.get('pose_sig') or _extra_signature(scene) != _tracked.get('extra_sig')
+    if changed:
+        if _snapshot:
             _snapshot['stale'] = True
+        if _cache:
+            _cache['stale'] = True
 
 
 @persistent
@@ -162,21 +201,20 @@ def _sync_frame(scene, *args):
     active_name = _active_rig_name(context)
     if not active_name or active_name != _cache.get('rig_name'):
         return
-    f = float(scene.frame_current_final)
+    if _source_changed(scene):
+        _cache['stale'] = True
+    f = round(float(scene.frame_current_final), 5)
     row = _cache['frames'].get(f)
+    _tracked['pose_sig'] = _pose_signature(scene.objects.get(active_name))
+    _tracked['extra_sig'] = _extra_signature(scene)
     if row is None:
-        keys = _cache['sorted_frames']
-        if keys:
-            best = min(keys, key=lambda x: abs(x - f))
-            if abs(best - f) <= 0.51:
-                row = _cache['frames'][best]
-    if row is not None:
-        _tracked['pose_sig'] = _pose_signature(scene.objects.get(active_name))
+        _snapshot.clear()
+    else:
         _snapshot.update(
             key=_key(context),
             row=row,
             choice=_snapshot.get('choice'),
-            stale=_snapshot.get('stale', False),
+            stale=_cache.get('stale', False),
             from_cache=True,
         )
 
@@ -193,7 +231,7 @@ def _draw():
     stale = bool(_snapshot.get('stale')) or (cur[3:] != _snapshot['key'][3:])
     try:
         from .balance import buoy_draw
-        buoy_draw.draw(_snapshot['row'], _style, None, stale)
+        buoy_draw.draw(_snapshot['row'], _style, None, stale, cached=True)
     except Exception as exc:
         _snapshot['draw_error'] = str(exc)
         if context.area:
@@ -212,7 +250,7 @@ class ACW_OT_balance_measure(bpy.types.Operator):
 
     def execute(self, context):
         global _handle
-        _snapshot.clear()
+        _forget()
         try:
             from .balance import measure_current
             choice = None if self.support == 'AUTO' else self.support
@@ -241,9 +279,15 @@ class ACW_OT_balance_load_analysis(bpy.types.Operator):
     bl_label = '载入检测缓存'
     bl_description = '只读加载已生成的 analysis.json，用于无重算浏览与前后疑点跳转'
     filepath: bpy.props.StringProperty(subtype='FILE_PATH')
+    filter_glob: bpy.props.StringProperty(default='*.json', options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
 
     def execute(self, context):
         global _handle
+        _forget()
         p = Path(self.filepath)
         if not p.is_file():
             self.report({'ERROR'}, f'找不到检测文件：{p}')
@@ -253,13 +297,22 @@ class ACW_OT_balance_load_analysis(bpy.types.Operator):
             rows = data.get('frames') or []
             if not rows:
                 raise ValueError('检测文件不包含任何帧数据')
-            by_f = {float(r['frame']): r for r in rows}
+            by_f = {round(float(r['frame']), 5): r for r in rows}
+            if len(by_f) != len(rows):
+                raise ValueError('存在重复采样时刻，请重新检测')
             issues = _extract_issue_frames(rows)
             rig_name = _active_rig_name(context)
             src = data.get('source') or {}
-            if not rig_name and src.get('object'):
-                rig_name = src['object']
+            from .balance.action_eval import require_matching, require_matching_frame
+            rig = context.view_layer.objects.get(rig_name)
+            require_matching(context, rig, src)
+            frame = round(float(context.scene.frame_current_final), 5)
+            require_matching_frame(context, rig, src, by_f.get(frame), data.get('settings') or {})
             extra = [s.get('id') for s in (data.get('settings') or {}).get('terrain', ()) if isinstance(s, dict)]
+            extra.extend(s for s in src.get('surfaces', ()) if isinstance(s, str))
+            extra.extend(item.get('object') for item in src.get('props', ()) if isinstance(item, dict))
+            if src.get('seat'):
+                extra.append(src['seat'].get('object'))
             if src.get('mesh'):
                 extra.append(src['mesh'])
             _cache.clear()
@@ -279,7 +332,8 @@ class ACW_OT_balance_load_analysis(bpy.types.Operator):
                     _handle = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
             _sync_frame(context.scene)
         except Exception as exc:
-            self.report({'ERROR'}, str(exc))
+            _forget()
+            self.report({'WARNING'}, str(exc))
             return {'CANCELLED'}
         finally:
             _redraw(context)
@@ -299,7 +353,8 @@ class ACW_OT_balance_jump_issue(bpy.types.Operator):
         issues = _cache.get('issue_frames') or []
         active_name = _active_rig_name(context)
         if (not issues or context.scene.as_pointer() != _cache.get('scene_ptr')
-                or (active_name and active_name != _cache.get('rig_name'))):
+                or active_name != _cache.get('rig_name')
+                or _cache.get('stale') or _source_changed(context.scene)):
             self.report({'WARNING'}, '当前角色没有可跳转的疑点缓存，请先载入 analysis.json')
             return {'CANCELLED'}
         cur = float(context.scene.frame_current_final)
@@ -336,6 +391,7 @@ class ACW_PT_balance_current(bpy.types.Panel):
         rig_label = _active_rig_name(context) or '未选中骨架'
         layout.label(text=f'角色：{rig_label}')
         layout.operator('acw.balance_measure', icon='PIVOT_MEDIAN').support = 'AUTO'
+        layout.operator('acw.balance_load_analysis', icon='FILE_FOLDER')
         layout.label(text='已知承重足时，可指定后检测')
         buttons = layout.row(align=True)
         for side, label in _feet.items():
@@ -345,6 +401,9 @@ class ACW_PT_balance_current(bpy.types.Panel):
         if (_cache and context.scene.as_pointer() == _cache.get('scene_ptr')
                 and cur[2] == _cache.get('rig_name')):
             nav = layout.row(align=True)
+            nav.enabled = not _cache.get('stale')
+            if not _snapshot:
+                layout.label(text='当前时刻未采样' if nav.enabled else '读数已过期，请重新检测', icon='INFO')
             nav.operator('acw.balance_jump_issue', text='上一疑点', icon='TRIA_LEFT').direction = 'PREV'
             nav.operator('acw.balance_jump_issue', text='下一疑点', icon='TRIA_RIGHT').direction = 'NEXT'
             layout.label(text=f'缓存疑点：{len(_cache.get("issue_frames") or ())} 帧')
@@ -358,6 +417,8 @@ class ACW_PT_balance_current(bpy.types.Panel):
         box = layout.box()
         if stale:
             box.label(text='姿态或动画已改，读数已过期', icon='ERROR')
+            layout.operator('acw.balance_clear', icon='X')
+            return
         box.label(text='F %g　世界坐标（cm）' % row['frame'])
         box.label(text='质心　%.1f　%.1f　%.1f' % tuple(x * 100 for x in row['com_world']))
         projection = row.get('projected_com')
@@ -388,6 +449,11 @@ class ACW_PT_balance_current(bpy.types.Panel):
         else:
             box.label(text='支撑余量　%+.1f cm' % (100 * margin),
                       icon='ERROR' if margin < 0 else 'CHECKMARK')
+        if row.get('xmargin_m') is not None:
+            box.label(text='外推余量　%+.1f cm' % (100 * row['xmargin_m']))
+        trend = row.get('landing_trend') or {}
+        if trend.get('status') == 'estimated' and trend.get('margin_m') is not None:
+            box.label(text='落脚预测　F%g　%+.1f cm' % (trend['landing_frame'], 100 * trend['margin_m']))
         if _snapshot.get('draw_error'):
             box.label(text='浮标绘制失败', icon='ERROR')
             box.label(text=_snapshot['draw_error'])

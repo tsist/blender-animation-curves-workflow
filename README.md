@@ -1,28 +1,32 @@
-# Animation Curves Workflow 0.12.1
+# Animation Curves Workflow 0.12.2
 
-在 Blender 5.3.0 中，调一段动作、查看手脚与道具的接触，再交付能独立播放的原生关键帧。可直接使用三维视图侧栏，也可用 Blender Python 或另装命令行处理整段动作。
+用 Blender 5.3.0 的视口浮标观察重心与支撑，定位换重、落脚或接触问题。通过原生控制器在独立图层修正，保留原动作，随时静音对照。也支持调键、缓动与轨迹编辑。
 
 **Windows x64 · Blender 5.3.0 · GPL-3.0-or-later**　[重心与动态平衡](skills/blender-animation-workflow/references/balance.md) · [快速调键](skills/blender-animation-workflow/references/quick-route.md) · [动作槽与接触](skills/blender-animation-workflow/references/workbench.md) · [缓动与节奏](animation_curves_workflow_addon/README-EASING.zh-CN.md) · [配套技能](skills/blender-animation-workflow/SKILL.md) · [版本记录](CHANGELOG.md)
 
-## 从源码构建与安装
+## 下载与安装
+
+从 [v0.12.2 发布页](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.12.2) 下载下表对应的附件。Blender 使用扩展包，代理使用技能包。请勿直接安装 GitHub 自动生成的源码压缩包。
+
+| 输出 | 用法 |
+| --- | --- |
+| `animation-0.12.2.zip` | 在 Blender「编辑 → 偏好设置」的扩展菜单选「从磁盘安装」，再启用动画曲线工作台。请先备份自定义内容，避免同时启用两份同名扩展。 |
+| `blender-animation-workflow-skill-0.12.2.zip` | 解压后将 `skills/blender-animation-workflow` 复制到代理的技能目录，如 `~/.agents/skills/`。内含技能主文档、代理配置和十一份参考。 |
+| `SHA256SUMS` | 比对本次生成的两个压缩包，传输后再次核验。 |
+
+侧栏只需安装扩展。录屏需要 FFmpeg，可指定程序路径或通过 `ANIMATION_FFMPEG`、系统 `PATH` 提供。如需配合 [blenderctl](https://github.com/tsist/blenderctl)，先核对该工作区提供的扩展版本和命令。旧版清单仅适用于对应的旧扩展。
+
+### 从源码构建
 
 用 Git 和 Python 3.11 或更高版本构建当前提交的扩展与技能。脚本读取 Git 中的文件，忽略工作目录里的未提交改动。输出目录需要是新目录。
 
 ```powershell
-git clone https://github.com/tsist/blender-animation-curves-workflow.git
+git clone --branch v0.12.2 https://github.com/tsist/blender-animation-curves-workflow.git
 cd blender-animation-curves-workflow
 python -B scripts/build.py --output dist
 Get-FileHash dist/*.zip -Algorithm SHA256
 Get-Content dist/SHA256SUMS
 ```
-
-| 输出 | 用法 |
-| --- | --- |
-| `animation-0.12.1.zip` | 在 Blender「编辑 → 偏好设置」的扩展菜单选「从磁盘安装」，再启用动画曲线工作台。请先备份自定义内容，避免同时启用两份同名扩展。 |
-| `blender-animation-workflow-skill-0.12.1.zip` | 解压后将 `skills/blender-animation-workflow` 复制到代理的技能目录，如 `~/.agents/skills/`。内含技能主文档、代理配置和十一份参考。 |
-| `SHA256SUMS` | 比对本次生成的两个压缩包，传输后再次核验。 |
-
-侧栏只需安装扩展。录屏需要 FFmpeg，可指定程序路径或通过 `ANIMATION_FFMPEG`、系统 `PATH` 提供。需要命令行时，另取支持 0.11.0 的 [blenderctl](https://github.com/tsist/blenderctl)，在其根目录执行 `python -B scripts/install_animation.py <扩展包路径>`，运行 `animation production` 时指定 `--release 0.11.0`。[旧版下载](https://github.com/tsist/blender-animation-curves-workflow/releases/tag/v0.9.0)仅供兼容旧工程。
 
 ## 第一次试快速调键
 
@@ -30,14 +34,17 @@ Get-Content dist/SHA256SUMS
 2. 只选中间键，在三维视图按 `N`，打开「A·动画 → 调键与运动轨迹 → 动画快速调节」。把强度设为 0.5，点「姿势推拉」旁的勾号。
 3. 第 13 帧的 X 应为 3.5。首尾仍为 0 和 4。点「恢复上一版」后复查中间键回到 3。[操作和 Python 示例](skills/blender-animation-workflow/references/quick-route.md)
 
-## 0.12.1 重心与动态平衡
+## 0.12.2 在动画里检查重量转移
 
-- **「重心与支撑」侧栏与浮标辅助。** 新增 `acw.balance_measure`、`acw.balance_load_analysis`、`acw.balance_jump_issue` 与 `acw.balance_clear` 四个操作和 `ACW_PT_balance_current` 面板。支持单帧指定承重足检测、只读载入 `analysis.json` 缓存并按疑点帧跳转、区分质心/投影/支撑凸包/腾空/跨平面状态，以及在角色姿态、动画或支撑面变动后显式提示读数过期（不因移动相机或灯光触发过期）。
-- **纯 NumPy 求解回退与零外部依赖。** `balance/core` 覆盖分段质心、支撑凸包、外推质心 `xcom`、多支点静力区间、坡阶地形、持物载荷、空中抛物线/悬停风格与角动量转体拟合。缺乏 `scipy` 时自动回退到纯 NumPy 两阶段单纯形求解器，可直接运行于 Blender 5.3 内置 Python。
-- **统一 `op=balance` 接口（`animation.balance.v1`）。** `production_operations.apply` 新增 `balance` 分支，完整支持 `inspect`、`refine`（独立 `COMBINE` 层、受边界约束的二次规划重心精修与局部修订 `reuse`）、`compose` 与 `verify` 契约校验和执行调度。
-- **独立运行解耦。** `balance/c94.py` 剥离了外部骨架探测依赖，无 `video_mocap_rig` 模块时使用内置等效实现。
+1. **先看当前帧。** 选中已校准的 C94 骨架，在三维视图按 `N` 打开「A·动画 → 重心与支撑」。已知承重足时点「左脚」「右脚」或「双脚」。橙色标记是全身质心，蓝点是投影。区域内余量为正，越界为负，未确认支撑时保留未知。
+2. **再看连续变化。** 按[可运行的 Blender Python 示例](skills/blender-animation-workflow/references/balance.md)分析实际动作槽和播放中的图层，加载生成的 `analysis.json`。拖动时间线或跳转疑点，区分当前支撑、趋势点、下一落脚区和新脚接触。动作槽、图层或支撑物改变后重新检测。
+3. **用独立层修正。** 在工作副本上保护表演关键帧，通过原生控制器调整。将新增层静音对照原动作，检查换脚前后的半帧、脚底滑移和选段外的曲线。满意后另存，重新打开再复测。
 
-## 0.11.0 工作台
+掌撑、膝撑、坐面、坡阶和持物需要按实际场景声明支撑面、承重时段或载荷。判断来自求值网格和运动学估算，单帧不推算速度。行走中短暂越界可能是有意的前冲，结合下一步和整体节奏判断。重心模块可用 Blender 自带 NumPy 运行。
+
+本仓库提供独立扩展与配套技能。角色、动作、外部提姿模型、桌面会话宿主和项目命令行不随包分发。`inspect` 与 `refine` 可直接在 Blender Python 调用。跨作业复用、复验及外部媒体导入需要匹配的宿主记录或已核验观测，详见[使用边界](skills/blender-animation-workflow/references/balance.md#宿主集成边界)。
+
+## 工作台调键与轨迹
 
 - **16 项调键工具。** 默认显示补间、邻键混合、姿势推拉和时间偏移。可换位、收藏并配置快捷键。另有镜像、选择集、全局偏移和过冲。
 - **只改一次循环。** 按场景帧、非线性动画条带、动作槽和循环定位。遇到无法隔离的共享数据或同段手调冲突时停止，保留原动作和版本。
@@ -82,6 +89,17 @@ THIRD_PARTY_NOTICES.md                     MIT DAQP 及 CMU Mocap / CC-BY-4.0 10
 ```
 
 ## 验证概况（Blender 5.3.0 Windows x64）
+
+### 重心与支撑
+
+在干净配置中安装 0.12.2 两个包，按技能示例检查一段 24 fps、96 帧的走停回身。第 18 帧，外推点已经进入下一帧双脚的合并支撑区，却仍在新落脚的接触区外约 0.85 厘米。加入独立修正层后，外推点进入新脚的区域约 1.90 厘米。全段静态投影越界从 58 帧降到 50 帧，最深越界从 9.0 厘米降到 6.4 厘米。保存副本并在独立 Blender 中重新测量，结果一致。这是单段动作的观察，仍需结合落脚时机和速度判断，不能用静态越界计数判定走路成败。测试工程不随包分发。
+
+在仓库根目录运行以下检查。第一项需要带 NumPy 的 Python，第二项使用 Blender 内置环境。测试覆盖接触区域、落脚外推、载荷求解、分层局部保键和界面注册，不需要外部角色素材。
+
+```powershell
+python -B tests/test_balance_core.py
+blender --background --factory-startup --offline-mode --disable-autoexec --python-exit-code 1 --python tests/blender_balance_ui.py
+```
 
 ### 工作台回归
 

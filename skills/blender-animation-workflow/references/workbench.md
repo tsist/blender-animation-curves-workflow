@@ -1,4 +1,4 @@
-# 动画曲线工作台 0.11.0 · 动作槽、接触检查与按段恢复
+# 动画曲线工作台 0.12.2 · 动作槽、接触检查与按段恢复
 
 适用于 Windows x64 的 Blender 5.3.0。先另存工作副本，暂停播放，退出非线性动画（NLA）调整模式。需要保留的手调值先记下，在副本中给相应通道插键。切帧、预览和取样都会触发重新求值。
 
@@ -104,7 +104,7 @@ print(baked["objects"], baked["peak_mm"], baked["peak_deg"])
 
 ## 可选的命令行和未打键手调
 
-另装支持 0.11.0 的 [tsist/blenderctl](https://github.com/tsist/blenderctl) 和配套清单后，先用 `./blenderctl.ps1 discover --product animation --edition 0.11.0 --actions` 核对 `animation.workbench`。可沿用[方块预览的命令行步骤](easing.md)，将请求内容换为以下 JSON，查询动作绑定。
+以下命令仅适用于配套的 0.11.0 旧版环境，请勿用旧清单运行 0.12.2。另装支持 0.11.0 的 [tsist/blenderctl](https://github.com/tsist/blenderctl) 和配套清单后，先用 `./blenderctl.ps1 discover --product animation --edition 0.11.0 --actions` 核对 `animation.workbench`。可沿用[方块预览的命令行步骤](easing.md)，将请求内容换为以下 JSON，查询动作绑定。
 
 ```json
 {"op":"workbench","command":"inspect","object":"Cube"}

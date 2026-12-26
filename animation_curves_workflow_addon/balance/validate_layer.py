@@ -2,6 +2,7 @@
 
 Cold-read both C94 files in independent offline Blender processes. Never save
 either file. The only Blender mutation is muting and restoring the new track.
+Set BLENDER_BIN to the absolute path of Blender 5.3.0, or put blender on PATH.
 """
 import argparse
 import hashlib
@@ -10,13 +11,36 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 
 HERE = Path(__file__).resolve()
-sys.path.insert(0, str(HERE.parent))
-from balance import ROOT, host, read, save, sha
+
+
+def host():
+    custom = os.environ.get('BLENDER_BIN')
+    if custom and not Path(custom).is_absolute():
+        raise ValueError('BLENDER_BIN must be an absolute executable path')
+    executable = custom or shutil.which('blender')
+    if not executable or not Path(executable).is_file():
+        raise FileNotFoundError('Set BLENDER_BIN to the Blender 5.3.0 executable')
+    return str(Path(executable).resolve(strict=True))
+
+
+def read(path):
+    return json.loads(Path(path).read_text(encoding='utf-8-sig'))
+
+
+def save(path, data):
+    with Path(path).open('x', encoding='utf-8') as stream:
+        json.dump(data, stream, ensure_ascii=False, allow_nan=False)
+
+
+def sha(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 BUILD = '02f0899d78e3'
 NEUTRAL_SHA = 'fa907c1d4c201d72aa9efe949a0c5161aa1eb260fb37a40d1c09afe9adc44c56'
@@ -405,7 +429,7 @@ def validate(folder,step_side=None,*,palm_brace=False,terrain=False,carry=False,
             cmd = [blender, '-b', '--factory-startup', '--disable-autoexec', '--offline-mode',
                    plan[phase]['file'], '--python-exit-code', '1', '-P', str(HERE), '--', str(tmp), phase]
             print('Cold open', phase, flush=True)
-            p = subprocess.run(cmd, cwd=ROOT, creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),capture_output=True,
+            p = subprocess.run(cmd, cwd=tmp, creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),capture_output=True,
                                env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
             if p.returncode:
                 raise RuntimeError((p.stdout+p.stderr).decode('utf8','replace')[-2200:])

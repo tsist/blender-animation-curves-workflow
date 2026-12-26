@@ -23,7 +23,7 @@ def reset_font():
     global FONT
     FONT=None
 def fmt(v):
-    return '—' if v is None else f'{v*1000:+.1f}'
+    return '—' if v is None else f'{v*100:+.1f}'
 def coords(p):return '—' if p is None else '  '.join(f'{x*1000:.1f}' for x in p)
 def rail_label(load, side='L'):
     hand_name = '右掌' if side == 'R' else '左掌'
@@ -38,7 +38,7 @@ def foot(t):
     knees={'LR':'双膝','R':'右膝','L':'左膝'}.get(t.get('knees'))
     seat={'LR':'坐面','R':'右坐面','L':'左坐面'}.get(t.get('seat'))
     return '+'.join(x for x in (hand,knees,seat,foot) if x) or {'airborne':'腾空','multiplane':'跨平面'}.get(t['state'],'待确认')
-def draw(t,settings,original,stale):
+def draw(t,settings,original,stale,*,cached=False):
     global FONT
     if FONT is None:
         FONT = 0
@@ -113,15 +113,16 @@ def draw(t,settings,original,stale):
             label(xx+9*u,end[1]-5*u,'质心  '+f"{t['com_world'][2]*100:.1f} cm",13,ORANGE)
     def ground(mapper,small=False):
         if settings.polygon:
-            poly(s['hull_world'],mapper,MINT,.13 if not small else .19)
-            for p in s['contacts']:poly(p['patch'],mapper,MINT,.19 if not small else .26)
+            poly(t.get('display_hull',s['hull_world']),mapper,MINT,.13 if not small else .19)
+            if not t.get('display_hull') or small or top_view:
+                for p in s['contacts']:poly(p['patch'],mapper,MINT,.19 if not small else .26)
         p=mapper(proj) if proj is not None else None
         x=mapper(trend_point) if trend_point and settings.trend else None
         if p is not None:
             if x is not None:
                 dash(p,x,PINK,1.4);diamond(x,6 if small else 8,PINK)
             if s['nearest_world'] is not None and m is not None:
-                n=mapper(s['nearest_world'])
+                n=mapper(t.get('display_nearest',s['nearest_world']))
                 if n is not None:line([p,n],color,1.8)
             point(p,BLUE,5 if small else 7)
         # Optional support target (separate glyph from measured COM & floor projection).
@@ -145,6 +146,16 @@ def draw(t,settings,original,stale):
     prior=gpu.state.blend_get()
     try:
         gpu.state.blend_set('ALPHA')
+        if cached and stale:
+            # The sidebar holds a historical row, unlike a live observer
+            # which may have a fresh centre but no reliable time series.
+            pad = max(20*u, next((r.width for r in ctx.area.regions if r.type == 'TOOLS'), 0) + 18*u)
+            top = height - 86*u
+            rect(pad, top-78*u, 231*u, 78*u, INK)
+            rect(pad, top-3*u, 231*u, 3*u, WARN)
+            label(pad+14*u,top-32*u,'重心读数已过期',16,WARN)
+            label(pad+14*u,top-58*u,'请重新检测当前姿势或整段动作',12,WHITE)
+            return
         if settings.project:
             if main is not None and floor is not None:
                 dash(main,floor,BG,4.5);dash(main,floor,ORANGE,1.8)
@@ -180,7 +191,7 @@ def draw(t,settings,original,stale):
             sx = max(12*u, min(width - 148*u, main[0]-68*u))
             sy = min(height-36*u, main[1]+60*u)
             rect(sx,sy,136*u,24*u,BG)
-            label(sx+8*u,sy+7*u,'读数已过期 · 需重测',12,WARN)
+            label(sx+8*u,sy+7*u,'时序已过期 · 需重测',12,WARN)
         if main is not None:head(main)
         if not settings.card or width<530 or height<355:return
         tools_w = 0
@@ -196,8 +207,8 @@ def draw(t,settings,original,stale):
         txt(15,30,'重心检测',16);txt(147,30,('F %g'%t['frame']),14,ORANGE)
         txt(15,55,foot(t)+'支撑' if t['feet'] and not t.get('hands') and 'knees' not in t else foot(t),12 if 'knees' in t else 14,MINT)
         txt(155 if 'knees' in t else 119,55,'时序已过期' if stale else ('接触待核' if t['sliding'] or t['ambiguous'] else '当前采样'),12,WARN if stale else MUTED)
-        txt(15,82,'足底余量  mm' if t.get('rail') else '支撑余量  mm',12,MUTED)
-        txt(131,82,'落脚预测  mm' if lead else '外推余量  mm',12,MUTED)
+        txt(15,82,'足底余量  cm' if t.get('rail') else '支撑余量  cm',12,MUTED)
+        txt(131,82,'落脚预测  cm' if lead else '外推余量  cm',12,MUTED)
         txt(15,112,fmt(m),22,color);txt(131,112,fmt(lead['margin_m'] if forecast else t['xmargin_m']),21,PINK)
         if big:
             cx=x0+ww/2;cy=top-222*u
@@ -213,7 +224,7 @@ def draw(t,settings,original,stale):
                     if abs(off)<101*u:line([(cx+off,cy-90*u),(cx+off,cy+90*u)],(.12,.20,.24,.7),1)
                     if abs(off)<89*u:line([(cx-101*u,cy+off),(cx+101*u,cy+off)],(.12,.20,.24,.7),1)
                 ground(overhead,True)
-            txt(21,150,'支撑俯视  ·  50 mm / 格',11,MUTED)
+            txt(21,150,'支撑俯视  ·  5 cm / 格',11,MUTED)
             for j,(name,col) in enumerate([('质心',ORANGE),('投影',BLUE),('支撑区',MINT),('外推',PINK)]):
                 x=[15,64,113,173][j];rect(x0+x*u,top-336*u,7*u,7*u,col);txt(x+11,337,name,11,col)
         offset=205 if big else 0
@@ -221,16 +232,17 @@ def draw(t,settings,original,stale):
             load=t['rail_loads']
             txt(15,151+offset,rail_label(load,side=rail_side),13,MINT if load['state'] in ('optional','required') else MUTED if load['state']=='off' else WARN)
         elif original and settings.compare:
-            txt(15,151+offset,'原支撑余量   '+fmt(original['support']['margin_m'])+' mm',12,MUTED)
+            txt(15,151+offset,'原支撑余量   '+fmt(original['support']['margin_m'])+' cm',12,MUTED)
         else:txt(15,151+offset,'质心高度    %.1f cm'%(t['com_world'][2]*100),12,MUTED)
         n=t['next_support']
-        if stale:txt(15,177+offset,'按当前姿势更新质心',12,WARN)
-        elif n:txt(15,177+offset,'对 F%g 落脚区   '%n['frame']+fmt(n['xcom_vs_next_hull_m'])+' mm',12,WHITE)
+        if stale:txt(15,177+offset,'仅显示当前姿势估算',12,WARN)
+        elif t['state']=='airborne':txt(15,177+offset,'腾空时不计算支撑余量',12,MUTED)
+        elif n:txt(15,177+offset,'对 F%g 落脚区   '%n['frame']+fmt(n['xcom_vs_next_hull_m'])+' cm',12,WHITE)
         elif t.get('handoff'):
             hand=t['handoff']
             if hand['warnings']:txt(15,177+offset,'交接待核 · '+hand['warnings'][0],12,WARN)
             else:txt(15,177+offset,'估算  手 %.1f kg  台面 %.1f kg'%(hand['hand_kg'],hand['table_kg']),12,WHITE)
-        elif original and settings.compare:txt(15,177+offset,'原外推余量   '+fmt(original['xmargin_m'])+' mm',12,MUTED)
+        elif original and settings.compare:txt(15,177+offset,'原外推余量   '+fmt(original['xmargin_m'])+' cm',12,MUTED)
         elif t.get('terrain'):
             verdict={'feasible':'可行','unknown':'待核','infeasible':'无解'}[t['static_loads']['status']]
             txt(15,177+offset,'负载 %.1f kg   静力 %s'%(t['payload_kg'],verdict),12,
